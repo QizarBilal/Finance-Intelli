@@ -39,7 +39,7 @@ export default function Signup() {
   const validateStep0 = () => {
     if (!form.name.trim()) return 'Full name is required.';
     if (!/^\S+@\S+\.\S+$/.test(form.email)) return 'Enter a valid email address.';
-    if (form.username.length < 3) return 'Username must be at least 3 characters.';
+    Create your account
     if (form.password.length < 10 || !/[A-Za-z]/.test(form.password) || !/\d/.test(form.password)) return 'Use at least 10 characters with a letter and a number.';
     if (form.password !== form.confirmPassword) return 'Passwords do not match.';
     return null;
@@ -85,7 +85,7 @@ export default function Signup() {
         <motion.div className="z-10 space-y-8" initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6, delay: 0.1 }}>
           <div>
             <h1 className="text-5xl font-display font-bold text-white leading-tight tracking-tight">
-              Create account to your<br />
+              Create your account<br />
               <span className="text-gradient">financial OS.</span>
             </h1>
             <p className="mt-4 text-white/50 text-base leading-relaxed max-w-sm">
@@ -96,7 +96,7 @@ export default function Signup() {
           {/* Step indicators */}
           <div className="space-y-3">
             {[
-              { label: 'Submit access request', desc: 'Secure account creation', icon: User },
+              { label: 'Create your account', desc: 'Secure account creation', icon: User },
               { label: 'Choose preferences', desc: 'Currency & profile details', icon: Briefcase },
             ].map((s, i) => (
               <div key={i} className={`flex items-center gap-3 transition-opacity duration-300 ${i > step ? 'opacity-30' : 'opacity-100'}`}>
