@@ -116,7 +116,7 @@ router.post("/auth/signup-requests/:token/:decision",authLimiter,async(req,res)=
   res.json({status:"approved",message:"The account has been created. The user can now sign in."});
 });
 router.post("/auth/login",authLimiter,async(req,res)=>{
-  const parsed=LoginBody.safeParse(req.body);if(!parsed.success){res.status(400).json({error:parsed.error.message});return;} const profiles=await getCollection(collections.profiles);const profile:any=withoutMongoId(await profiles.findOne({username:parsed.data.username}));
+  const parsed=LoginBody.safeParse(req.body);if(!parsed.success){res.status(400).json({error:parsed.error.message});return;} const username=parsed.data.username.trim().toLowerCase();const profiles=await getCollection(collections.profiles);const profile:any=withoutMongoId(await profiles.findOne({username}));
   if(!profile||(profile.lockedUntil&&new Date(profile.lockedUntil)>new Date())){await bcrypt.compare(parsed.data.password,"$2b$12$wrr4AiR78lM1kfeBavt8EuMkFiwQfGgK5u8oNO9hFYRVohNrwlhpS");res.status(401).json({error:"Invalid username or password"});return;}
   if(!await bcrypt.compare(parsed.data.password,profile.passwordHash)){const failures=(profile.failedLoginCount??0)+1;await profiles.updateOne({id:profile.id},{$set:{failedLoginCount:failures,lockedUntil:failures>=5?new Date(Date.now()+Math.min(30,2**(failures-5))*60000):null,updatedAt:new Date()}});res.status(401).json({error:"Invalid username or password"});return;}
   await profiles.updateOne({id:profile.id},{$set:{failedLoginCount:0,lockedUntil:null,updatedAt:new Date()}});await issueSession(req,res,profile,parsed.data.rememberMe??true);await writeAudit(req,"login","session",null,null,{username:profile.username});res.json({token:"cookie-session",profile:profileResponse(profile)});
