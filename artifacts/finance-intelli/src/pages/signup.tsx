@@ -14,7 +14,7 @@ const STEPS = ['Account', 'Profile'];
 
 export default function Signup() {
   const { toast } = useToast();
-  const signupMutation = useMutation({ mutationFn: (data: Record<string, unknown>) => customFetch<{ message: string }>('/api/auth/signup-requests', { method: 'POST', responseType: 'json', body: JSON.stringify(data) }) });
+  const signupMutation = useMutation({ mutationFn: (data: Record<string, unknown>) => customFetch<{ message: string }>('/api/auth/signup', { method: 'POST', responseType: 'json', body: JSON.stringify(data) }) });
   const [submitted, setSubmitted] = useState(false);
   const [step, setStep] = useState(0);
   const [showPassword, setShowPassword] = useState(false);
@@ -194,7 +194,7 @@ export default function Signup() {
                     </button>
                   </div>
                 </div>
-              <p className="rounded-xl border border-primary/15 bg-primary/5 p-3 text-xs leading-5 text-muted-foreground">New accounts require email confirmation and approval by the workspace owner.</p>
+              <p className="rounded-xl border border-primary/15 bg-primary/5 p-3 text-xs leading-5 text-muted-foreground">Your account is created immediately and ready to use.</p>
               <Button type="submit" className="w-full h-11 mt-2 bg-primary hover:bg-primary/90 font-semibold shadow-md shadow-primary/25 gap-2">
                   Continue <ArrowRight className="w-4 h-4" />
                 </Button>
