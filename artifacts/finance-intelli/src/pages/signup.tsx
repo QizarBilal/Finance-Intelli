@@ -39,8 +39,8 @@ export default function Signup() {
   const validateStep0 = () => {
     if (!form.name.trim()) return 'Full name is required.';
     if (!/^\S+@\S+\.\S+$/.test(form.email)) return 'Enter a valid email address.';
-    Create your account
-    if (form.password.length < 10 || !/[A-Za-z]/.test(form.password) || !/\d/.test(form.password)) return 'Use at least 10 characters with a letter and a number.';
+    if (!/^[a-zA-Z0-9._-]{3,32}$/.test(form.username.trim())) return 'Use a username with 3–32 letters, numbers, periods, underscores, or hyphens. Enter a username, not your email address.';
+    if (form.password.length < 10 || !/[A-Za-z]/.test(form.password) || !/\d/.test(form.password)) return 'Use a password with at least 10 characters, including a letter and a number.';
     if (form.password !== form.confirmPassword) return 'Passwords do not match.';
     return null;
   };
@@ -96,7 +96,7 @@ export default function Signup() {
           {/* Step indicators */}
           <div className="space-y-3">
             {[
-              { label: 'Create your account', desc: 'Secure account creation', icon: User },
+              { label: 'Create your account', desc: 'Secure sign up', icon: User },
               { label: 'Choose preferences', desc: 'Currency & profile details', icon: Briefcase },
             ].map((s, i) => (
               <div key={i} className={`flex items-center gap-3 transition-opacity duration-300 ${i > step ? 'opacity-30' : 'opacity-100'}`}>
@@ -130,7 +130,7 @@ export default function Signup() {
             <span className="font-display font-bold text-lg tracking-tight">Finance Intelli</span>
           </div>
 
-          {submitted ? <div className="rounded-2xl border border-primary/20 bg-card/70 p-7 text-center shadow-xl"><div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 text-primary"><CheckCircle2 className="h-7 w-7"/></div><h2 className="mt-5 text-2xl font-display font-bold">Account created</h2><p className="mt-2 text-sm leading-6 text-muted-foreground">Your account and primary finance account are ready. You can sign in with your username and password.</p><p className="mt-4 rounded-xl bg-muted/50 px-4 py-3 text-xs text-muted-foreground">Your account is ready. Sign in with your new credentials to continue.</p><Link href="/login" className="mt-6 inline-flex text-sm font-medium text-primary">Back to sign in</Link></div> : <>
+          {submitted ? <div className="rounded-2xl border border-primary/20 bg-card/70 p-7 text-center shadow-xl"><div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 text-primary"><CheckCircle2 className="h-7 w-7"/></div><h2 className="mt-5 text-2xl font-display font-bold">Account created</h2><p className="mt-2 text-sm leading-6 text-muted-foreground">Your account and primary finance account are ready. Sign in with your username and password to continue.</p><Link href="/login" className="mt-6 inline-flex text-sm font-medium text-primary">Go to sign in</Link></div> : <>
           {/* Progress bar */}
           <div className="mb-8">
             <div className="flex items-center justify-between mb-3">
@@ -167,6 +167,7 @@ export default function Signup() {
                     <Input id="username" autoComplete="username" value={form.username} onChange={set('username')}
                       className="h-11 pl-9 bg-card/60 border-border/60 focus-visible:ring-primary/40" placeholder="e.g. alexm" />
                   </div>
+                  <p className="text-xs text-muted-foreground">3–32 characters: letters, numbers, periods, underscores, or hyphens. Don’t use your email address.</p>
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="password">Password</Label>
@@ -194,7 +195,7 @@ export default function Signup() {
                     </button>
                   </div>
                 </div>
-              <p className="rounded-xl border border-primary/15 bg-primary/5 p-3 text-xs leading-5 text-muted-foreground">Your account is created immediately and ready to use.</p>
+              <p className="rounded-xl border border-primary/15 bg-primary/5 p-3 text-xs leading-5 text-muted-foreground">Your account and finance profile are created immediately after you submit.</p>
               <Button type="submit" className="w-full h-11 mt-2 bg-primary hover:bg-primary/90 font-semibold shadow-md shadow-primary/25 gap-2">
                   Continue <ArrowRight className="w-4 h-4" />
                 </Button>
@@ -234,7 +235,7 @@ export default function Signup() {
                   <Button type="submit" disabled={signupMutation.isPending}
                     className="flex-1 h-11 bg-primary hover:bg-primary/90 font-semibold shadow-md shadow-primary/25 gap-2">
                     {signupMutation.isPending
-                      ? <><Loader2 className="w-4 h-4 animate-spin" /> Sending request…</>
+                      ? <><Loader2 className="w-4 h-4 animate-spin" /> Creating account…</>
                       : <><Zap className="w-4 h-4" /> Create account</>}
                   </Button>
                 </div>
