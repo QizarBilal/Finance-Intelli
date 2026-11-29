@@ -14,7 +14,7 @@ const STEPS = ['Account', 'Profile'];
 
 export default function Signup() {
   const { toast } = useToast();
-  const signupMutation = useMutation({ mutationFn: (data: Record<string, unknown>) => customFetch<{ message: string }>('/api/auth/signup', { method: 'POST', responseType: 'json', body: JSON.stringify(data) }) });
+  const signupMutation = useMutation({ mutationFn: (data: Record<string, unknown>) => customFetch<{ token: string; profile: { username: string } }>('/api/auth/signup', { method: 'POST', responseType: 'json', body: JSON.stringify(data) }) });
   const [submitted, setSubmitted] = useState(false);
   const [step, setStep] = useState(0);
   const [showPassword, setShowPassword] = useState(false);
@@ -85,18 +85,18 @@ export default function Signup() {
         <motion.div className="z-10 space-y-8" initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6, delay: 0.1 }}>
           <div>
             <h1 className="text-5xl font-display font-bold text-white leading-tight tracking-tight">
-              Request access to your<br />
+              Create account to your<br />
               <span className="text-gradient">financial OS.</span>
             </h1>
             <p className="mt-4 text-white/50 text-base leading-relaxed max-w-sm">
-              Confirm your email, then the workspace owner reviews your request. Your account is created only after approval.
+              Create your secure account and start tracking your finances.
             </p>
           </div>
 
           {/* Step indicators */}
           <div className="space-y-3">
             {[
-              { label: 'Submit access request', desc: 'Email confirmation & owner review', icon: User },
+              { label: 'Submit access request', desc: 'Secure account creation', icon: User },
               { label: 'Choose preferences', desc: 'Currency & profile details', icon: Briefcase },
             ].map((s, i) => (
               <div key={i} className={`flex items-center gap-3 transition-opacity duration-300 ${i > step ? 'opacity-30' : 'opacity-100'}`}>
@@ -114,7 +114,7 @@ export default function Signup() {
           </div>
         </motion.div>
 
-        <p className="z-10 text-white/25 text-xs">Finance Intelli · ₹ INR · Owner reviewed access</p>
+        <p className="z-10 text-white/25 text-xs">Finance Intelli · ₹ INR · Private and secure</p>
       </div>
 
       {/* ── Right form panel ── */}
@@ -130,13 +130,13 @@ export default function Signup() {
             <span className="font-display font-bold text-lg tracking-tight">Finance Intelli</span>
           </div>
 
-          {submitted ? <div className="rounded-2xl border border-primary/20 bg-card/70 p-7 text-center shadow-xl"><div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 text-primary"><CheckCircle2 className="h-7 w-7"/></div><h2 className="mt-5 text-2xl font-display font-bold">Check your inbox</h2><p className="mt-2 text-sm leading-6 text-muted-foreground">If these details can be registered, we sent an email confirmation link. After you confirm it, the workspace owner reviews your access request and emails you with a decision.</p><p className="mt-4 rounded-xl bg-muted/50 px-4 py-3 text-xs text-muted-foreground">No account or sign-in session is created until owner approval.</p><Link href="/login" className="mt-6 inline-flex text-sm font-medium text-primary">Back to sign in</Link></div> : <>
+          {submitted ? <div className="rounded-2xl border border-primary/20 bg-card/70 p-7 text-center shadow-xl"><div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 text-primary"><CheckCircle2 className="h-7 w-7"/></div><h2 className="mt-5 text-2xl font-display font-bold">Account created</h2><p className="mt-2 text-sm leading-6 text-muted-foreground">Your account and primary finance account are ready. You can sign in with your username and password.</p><p className="mt-4 rounded-xl bg-muted/50 px-4 py-3 text-xs text-muted-foreground">Your account is ready. Sign in with your new credentials to continue.</p><Link href="/login" className="mt-6 inline-flex text-sm font-medium text-primary">Back to sign in</Link></div> : <>
           {/* Progress bar */}
           <div className="mb-8">
             <div className="flex items-center justify-between mb-3">
               <div>
                 <h2 className="text-2xl font-display font-bold tracking-tight">
-              {step === 0 ? 'Request access' : 'Your preferences'}
+              {step === 0 ? 'Create account' : 'Your preferences'}
                 </h2>
                 <p className="text-muted-foreground text-sm mt-0.5">
                   {step === 0 ? 'Step 1 of 2 — your details' : 'Step 2 of 2 — personalize'}
@@ -235,7 +235,7 @@ export default function Signup() {
                     className="flex-1 h-11 bg-primary hover:bg-primary/90 font-semibold shadow-md shadow-primary/25 gap-2">
                     {signupMutation.isPending
                       ? <><Loader2 className="w-4 h-4 animate-spin" /> Sending request…</>
-                      : <><Zap className="w-4 h-4" /> Request access</>}
+                      : <><Zap className="w-4 h-4" /> Create account</>}
                   </Button>
                 </div>
               </motion.form>
