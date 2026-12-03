@@ -17,8 +17,39 @@ export interface MessageResponse {
   message: string;
 }
 
+export type SetupStatusSignupMode = typeof SetupStatusSignupMode[keyof typeof SetupStatusSignupMode];
+
+
+export const SetupStatusSignupMode = {
+  open: 'open',
+  approval: 'approval',
+} as const;
+
 export interface SetupStatus {
   exists: boolean;
+  signupMode?: SetupStatusSignupMode;
+  emailConfigured?: boolean;
+}
+
+export interface RegisterInput {
+  name: string;
+  username: string;
+  email: string;
+  password: string;
+  occupation?: string;
+  jobStatus?: string;
+  currency?: string;
+  currencySymbol?: string;
+  theme?: string;
+}
+
+export interface ForgotPasswordInput {
+  email: string;
+}
+
+export interface ResetPasswordInput {
+  token: string;
+  newPassword: string;
 }
 
 export type ProfileSetupTheme = typeof ProfileSetupTheme[keyof typeof ProfileSetupTheme];
@@ -64,7 +95,10 @@ export interface LoginInput {
 export interface Profile {
   id: number;
   username: string;
+  /** @nullable */
+  email?: string | null;
   name: string;
+  plan?: string;
   /** @nullable */
   occupation?: string | null;
   /** @nullable */
@@ -606,6 +640,157 @@ export interface Insight {
   trend?: string | null;
 }
 
+export type BillingStatusCurrentPlan = typeof BillingStatusCurrentPlan[keyof typeof BillingStatusCurrentPlan];
+
+
+export const BillingStatusCurrentPlan = {
+  starter: 'starter',
+  pro: 'pro',
+  wealth: 'wealth',
+} as const;
+
+export type BillingStatusUsage = { [key: string]: unknown };
+
+export type BillingStatusPlansItem = { [key: string]: unknown };
+
+export type BillingStatusProviders = {
+  stripe?: boolean;
+  razorpay?: boolean;
+};
+
+export interface BillingStatus {
+  currentPlan: BillingStatusCurrentPlan;
+  usage: BillingStatusUsage;
+  plans: BillingStatusPlansItem[];
+  providers: BillingStatusProviders;
+}
+
+export type CheckoutRequestPlan = typeof CheckoutRequestPlan[keyof typeof CheckoutRequestPlan];
+
+
+export const CheckoutRequestPlan = {
+  pro: 'pro',
+  wealth: 'wealth',
+} as const;
+
+export type CheckoutRequestInterval = typeof CheckoutRequestInterval[keyof typeof CheckoutRequestInterval];
+
+
+export const CheckoutRequestInterval = {
+  monthly: 'monthly',
+  annual: 'annual',
+} as const;
+
+export type CheckoutRequestProvider = typeof CheckoutRequestProvider[keyof typeof CheckoutRequestProvider];
+
+
+export const CheckoutRequestProvider = {
+  stripe: 'stripe',
+  razorpay: 'razorpay',
+} as const;
+
+export type CheckoutRequestCurrency = typeof CheckoutRequestCurrency[keyof typeof CheckoutRequestCurrency];
+
+
+export const CheckoutRequestCurrency = {
+  USD: 'USD',
+  INR: 'INR',
+} as const;
+
+export interface CheckoutRequest {
+  plan: CheckoutRequestPlan;
+  interval?: CheckoutRequestInterval;
+  provider?: CheckoutRequestProvider;
+  currency?: CheckoutRequestCurrency;
+}
+
+export interface CheckoutResponse {
+  url: string;
+  provider: string;
+}
+
+export interface PortalResponse {
+  url: string;
+}
+
+export interface Account {
+  id: number;
+  name: string;
+  type: string;
+  currency: string;
+  balance: number;
+}
+
+export interface BankSyncToken {
+  id: number;
+  accountId: number;
+  accountName?: string;
+  label: string;
+  tokenPrefix: string;
+  syncCount?: number;
+}
+
+export interface CreateBankSyncTokenInput {
+  accountId: number;
+  label?: string;
+}
+
+export interface BankSyncTokenCreated {
+  id: number;
+  token: string;
+  tokenPrefix: string;
+}
+
+export interface Receipt {
+  id: number;
+  filename: string;
+  /** @nullable */
+  merchant?: string | null;
+  /** @nullable */
+  amount?: number | null;
+  /** @nullable */
+  purchasedAt?: string | null;
+  ocrStatus: string;
+  /** @nullable */
+  storageKey?: string | null;
+  /** @nullable */
+  storageBackend?: string | null;
+}
+
+export interface UploadReceiptInput {
+  filename: string;
+  mimeType?: string;
+  contentBase64: string;
+  rawText?: string;
+  transactionId?: number;
+  merchant?: string;
+  amount?: number;
+  purchasedAt?: string;
+}
+
+export interface NotificationItem {
+  id: number;
+  title: string;
+  message: string;
+  /** @nullable */
+  href?: string | null;
+  /** @nullable */
+  readAt?: string | null;
+  createdAt: string;
+}
+
+/**
+ * @nullable
+ */
+export type NotificationFeedPreferences = { [key: string]: unknown } | null;
+
+export interface NotificationFeed {
+  items: NotificationItem[];
+  unreadCount?: number;
+  /** @nullable */
+  preferences?: NotificationFeedPreferences;
+}
+
 export type ListTransactionsParams = {
 type?: ListTransactionsType;
 category?: string;
@@ -721,5 +906,13 @@ export const GetAnalyticsCategoriesType = {
 export type GetAnalyticsCalendarParams = {
 year: number;
 month: number;
+};
+
+export type ClearReadNotifications200 = {
+  deleted?: number;
+};
+
+export type MarkAllNotificationsRead200 = {
+  updated?: number;
 };
 

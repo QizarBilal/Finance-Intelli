@@ -9,7 +9,10 @@
 export interface Profile {
   id: number;
   username: string;
+  /** @nullable */
+  email?: string | null;
   name: string;
+  plan?: string;
   /** @nullable */
   occupation?: string | null;
   /** @nullable */

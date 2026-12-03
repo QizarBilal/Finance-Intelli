@@ -10,8 +10,14 @@ import {
 import { requireAuth } from "../middlewares/auth";
 import { getAccountBalance } from "../lib/accounts";
 import { writeAudit } from "../lib/audit";
-import { notifyUserOnce, pushConfigured } from "../lib/notifications";
+import { notifyUser, notifyUserOnce, pushConfigured } from "../lib/notifications";
 import { periodRange } from "../lib/dates";
+import {
+  deleteReceiptObject,
+  extractReceiptMetadata,
+  getReceiptObject,
+  uploadReceiptObject,
+} from "../lib/storage";
 const router = Router(),
   clean = (v: unknown) => (typeof v === "string" ? v.trim() : ""),
   money = (v: unknown) =>
@@ -80,7 +86,8 @@ router.get("/command-center", requireAuth, async (req, res) => {
         profileId: id,
         type: "expense",
         date: { $gte: monthStart() },
-        deletedAt: null,
+        deletedAt: { $in: [null, undefined] },
+        status: { $ne: "void" },
       })
       .toArray(),
     spend = new Map<string, number>(),
@@ -281,7 +288,8 @@ router.get("/subscriptions", requireAuth, async (req, res) => {
         date: {
           $gte: new Date(Date.now() - 180 * 864e5).toISOString().slice(0, 10),
         },
-        deletedAt: null,
+        deletedAt: { $in: [null, undefined] },
+        status: { $ne: "void" },
       })
       .toArray(),
     groups = new Map<string, any[]>();
@@ -328,21 +336,34 @@ router.post("/subscriptions", requireAuth, async (req, res) => {
     );
 });
 router.patch("/subscriptions/:id", requireAuth, async (req, res) => {
-  const status = ["active", "cancelled", "paused"].includes(req.body?.status)
-      ? req.body.status
-      : "active",
-    row = await (
-      await getCollection(collections.subscriptions)
-    ).findOneAndUpdate(
-      { id: Number(req.params.id), profileId: req.user!.userId },
-      { $set: { status, updatedAt: new Date() } },
-      { returnDocument: "after" },
-    );
+  const updates: any = { updatedAt: new Date() };
+  if (["active", "cancelled", "paused"].includes(req.body?.status)) updates.status = req.body.status;
+  if (clean(req.body?.merchant)) updates.merchant = clean(req.body.merchant);
+  if (money(req.body?.amount)) updates.amount = money(req.body.amount);
+  if (clean(req.body?.frequency)) updates.frequency = clean(req.body.frequency);
+  if (Object.prototype.hasOwnProperty.call(req.body ?? {}, "nextChargeDate")) {
+    updates.nextChargeDate = clean(req.body.nextChargeDate) || null;
+  }
+  const row = await (
+    await getCollection(collections.subscriptions)
+  ).findOneAndUpdate(
+    { id: Number(req.params.id), profileId: req.user!.userId },
+    { $set: updates },
+    { returnDocument: "after" },
+  );
   if (!row) {
     res.sendStatus(404);
     return;
   }
   res.json(withoutMongoId(row));
+});
+router.delete("/subscriptions/:id", requireAuth, async (req, res) => {
+  const r = await (await getCollection(collections.subscriptions)).deleteOne({
+    id: Number(req.params.id),
+    profileId: req.user!.userId,
+  });
+  if (!r.deletedCount) { res.sendStatus(404); return; }
+  res.sendStatus(204);
 });
 router.get("/net-worth", requireAuth, async (req, res) => {
   const id = req.user!.userId,
@@ -435,7 +456,8 @@ router.get("/emergency-fund", requireAuth, async (req, res) => {
         profileId: id,
         type: "expense",
         date: { $gte: since.toISOString().slice(0, 10) },
-        deletedAt: null,
+        deletedAt: { $in: [null, undefined] },
+        status: { $ne: "void" },
       })
       .toArray(),
     monthly = hasMixedCurrencies ? null : txs.reduce((s, t) => s + Number(t.amount), 0) / 3,
@@ -524,6 +546,14 @@ router.post("/tax", requireAuth, async (req, res) => {
     );
   res.status(201).json(withoutMongoId(row));
 });
+router.delete("/tax/:id", requireAuth, async (req, res) => {
+  const r = await (await getCollection(collections.taxTags)).deleteOne({
+    id: Number(req.params.id),
+    profileId: req.user!.userId,
+  });
+  if (!r.deletedCount) { res.sendStatus(404); return; }
+  res.sendStatus(204);
+});
 router.get("/receipts", requireAuth, async (req, res) =>
   res.json(await list(collections.receipts, req.user!.userId)),
 );
@@ -548,6 +578,87 @@ router.post("/receipts", requireAuth, async (req, res) => {
         extractedData: req.body.extractedData ?? {},
       }),
     );
+});
+router.post("/receipts/upload", requireAuth, async (req, res) => {
+  const filename = clean(req.body?.filename);
+  const contentBase64 = typeof req.body?.contentBase64 === "string" ? req.body.contentBase64.trim() : "";
+  if (!filename || !contentBase64) {
+    res.status(400).json({ error: "Filename and base64 file content are required" });
+    return;
+  }
+  const cleanB64 = contentBase64.replace(/^data:[^;]+;base64,/, "");
+  const buffer = Buffer.from(cleanB64, "base64");
+  if (!buffer.length || buffer.length > 2 * 1024 * 1024) {
+    res.status(400).json({ error: "Receipt file must be between 1 byte and 2 MB" });
+    return;
+  }
+  const mimeType = clean(req.body?.mimeType) || "application/octet-stream";
+  const allowedPrefix = /^(image\/|application\/pdf$|text\/)/i;
+  if (!allowedPrefix.test(mimeType)) {
+    res.status(400).json({ error: "Only image, PDF, and text receipt files are supported" });
+    return;
+  }
+
+  const [{ storageKey, backend }, ocr] = await Promise.all([
+    uploadReceiptObject(req.user!.userId, filename, mimeType, buffer),
+    extractReceiptMetadata({
+      filename,
+      mimeType,
+      buffer,
+      rawText: typeof req.body?.rawText === "string" ? req.body.rawText : undefined,
+    }),
+  ]);
+
+  const saved = await create(collections.receipts, req.user!.userId, {
+    transactionId: req.body.transactionId ? Number(req.body.transactionId) : null,
+    filename,
+    mimeType,
+    sizeBytes: buffer.length,
+    storageBackend: backend,
+    storageKey,
+    merchant: clean(req.body?.merchant) || ocr.merchant,
+    amount: money(req.body?.amount) || ocr.amount,
+    purchasedAt: clean(req.body?.purchasedAt) || ocr.purchasedAt,
+    ocrStatus: ocr.ocrStatus,
+    extractedData: ocr.extractedData,
+  });
+  await notifyUser(
+    req.user!.userId,
+    `Receipt uploaded: ${filename}`,
+    saved?.merchant ? `Extracted ${saved.merchant}${saved.amount ? ` (${saved.amount})` : ""}.` : "Receipt saved to your vault.",
+    "/organize",
+  ).catch(() => undefined);
+  res.status(201).json(saved);
+});
+
+router.get("/receipts/:id/file", requireAuth, async (req, res) => {
+  const receipts = await getCollection(collections.receipts);
+  const receipt: any = withoutMongoId(
+    await receipts.findOne({ id: Number(req.params.id), profileId: req.user!.userId }),
+  );
+  if (!receipt || !receipt.storageKey) {
+    res.status(404).json({ error: "Receipt file not found" });
+    return;
+  }
+  const obj = await getReceiptObject(req.user!.userId, receipt.storageKey);
+  if (!obj) {
+    res.status(404).json({ error: "Receipt binary is missing from storage" });
+    return;
+  }
+  res.setHeader("Content-Type", obj.contentType || receipt.mimeType || "application/octet-stream");
+  res.setHeader("Content-Disposition", `inline; filename="${encodeURIComponent(receipt.filename || "receipt")}"`);
+  res.send(obj.buffer);
+});
+
+router.delete("/receipts/:id", requireAuth, async (req, res) => {
+  const col = await getCollection(collections.receipts);
+  const deleted: any = await col.findOneAndDelete({
+    id: Number(req.params.id),
+    profileId: req.user!.userId,
+  });
+  if (!deleted) { res.sendStatus(404); return; }
+  await deleteReceiptObject(req.user!.userId, deleted.storageKey);
+  res.sendStatus(204);
 });
 router.get("/cash-flow", requireAuth, async (req, res) => {
   const days = Math.min(90, Math.max(14, Number(req.query.days ?? 30))),
@@ -680,6 +791,14 @@ router.post("/credit", requireAuth, async (req, res) => {
     );
   res.status(201).json(withoutMongoId(row));
 });
+router.delete("/credit/:id", requireAuth, async (req, res) => {
+  const r = await (await getCollection(collections.creditSnapshots)).deleteOne({
+    id: Number(req.params.id),
+    profileId: req.user!.userId,
+  });
+  if (!r.deletedCount) { res.sendStatus(404); return; }
+  res.sendStatus(204);
+});
 router.get("/investments", requireAuth, async (req, res) => {
   const rows: any[] = await (
       await getCollection(collections.investments)
@@ -733,6 +852,28 @@ router.post("/investments", requireAuth, async (req, res) => {
       }),
     );
 });
+router.patch("/investments/:id", requireAuth, async (req, res) => {
+  const updates: any = { updatedAt: new Date() };
+  if (money(req.body?.quantity)) updates.quantity = money(req.body.quantity);
+  if (money(req.body?.currentPrice)) updates.currentPrice = money(req.body.currentPrice);
+  if (req.body?.costBasis != null) updates.costBasis = money(req.body.costBasis);
+  if (clean(req.body?.assetClass)) updates.assetClass = clean(req.body.assetClass);
+  const row = await (await getCollection(collections.investments)).findOneAndUpdate(
+    { id: Number(req.params.id), profileId: req.user!.userId },
+    { $set: updates },
+    { returnDocument: "after" },
+  );
+  if (!row) { res.sendStatus(404); return; }
+  res.json(withoutMongoId(row));
+});
+router.delete("/investments/:id", requireAuth, async (req, res) => {
+  const r = await (await getCollection(collections.investments)).deleteOne({
+    id: Number(req.params.id),
+    profileId: req.user!.userId,
+  });
+  if (!r.deletedCount) { res.sendStatus(404); return; }
+  res.sendStatus(204);
+});
 router.get("/dashboard-layouts", requireAuth, async (req, res) =>
   res.json(await list(collections.dashboardLayouts, req.user!.userId)),
 );
@@ -770,10 +911,37 @@ router.get("/notifications", requireAuth, async (req, res) => {
     preferences = await (
       await getCollection(collections.notificationPreferences)
     ).findOne({ profileId: req.user!.userId });
+  const unreadCount = items.filter((item: any) => !item.readAt).length;
   res.json({
     items: items.slice(0, 100),
+    unreadCount,
     preferences: withoutMongoId(preferences),
   });
+});
+router.post("/notifications/test", requireAuth, async (req, res) => {
+  const created = await notifyUser(
+    req.user!.userId,
+    "Test notification delivered",
+    "Your real-time in-app and push alert pipeline is active.",
+    "/notifications",
+  );
+  res.status(201).json(withoutMongoId(created));
+});
+router.delete("/notifications/:id", requireAuth, async (req, res) => {
+  const r = await (await getCollection(collections.notifications)).deleteOne({
+    id: Number(req.params.id),
+    profileId: req.user!.userId,
+  });
+  if (!r.deletedCount) { res.sendStatus(404); return; }
+  res.sendStatus(204);
+});
+router.delete("/notifications", requireAuth, async (req, res) => {
+  const col = await getCollection(collections.notifications);
+  const result = await col.deleteMany({
+    profileId: req.user!.userId,
+    readAt: { $ne: null },
+  });
+  res.json({ deleted: result.deletedCount });
 });
 router.get("/push/public-key", requireAuth, async (_req, res) => res.json({ enabled: pushConfigured(), publicKey: process.env.VAPID_PUBLIC_KEY ?? null }));
 router.post("/push/subscriptions", requireAuth, async (req, res) => {
@@ -855,7 +1023,8 @@ router.get("/search", requireAuth, async (req, res) => {
       (await getCollection(collections.transactions))
         .find({
           profileId: id,
-          deletedAt: null,
+          deletedAt: { $in: [null, undefined] },
+          status: { $ne: "void" },
           $or: [{ description: re }, { merchant: re }, { category: re }],
         })
         .limit(8)

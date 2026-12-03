@@ -5,7 +5,10 @@
  * Finance Intelli API specification
  * OpenAPI spec version: 0.1.0
  */
+import type { SetupStatusSignupMode } from './setupStatusSignupMode';
 
 export interface SetupStatus {
   exists: boolean;
+  signupMode?: SetupStatusSignupMode;
+  emailConfigured?: boolean;
 }

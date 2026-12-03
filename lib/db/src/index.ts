@@ -6,35 +6,26 @@ import {
   MongoClient,
 } from "mongodb";
 
-const uri = process.env.MONGODB_URI;
 const databaseName = process.env.MONGODB_DATABASE || "finance_intelli";
-
-if (!uri) {
-  throw new Error("MONGODB_URI must be set for the Finance Intelli API");
-}
 
 declare global {
   // eslint-disable-next-line no-var
   var __financeIntelliMongoClient: Promise<MongoClient> | undefined;
 }
 
-const clientPromise = globalThis.__financeIntelliMongoClient ?? new MongoClient(uri, {
-  maxPoolSize: 10,
-  minPoolSize: 0,
-  maxIdleTimeMS: 30_000,
-  serverSelectionTimeoutMS: 10_000,
-  retryReads: true,
-  retryWrites: true,
-}).connect();
+let databaseOverride: Db | null = null;
 
-if (process.env.NODE_ENV !== "production") {
-  globalThis.__financeIntelliMongoClient = clientPromise;
+/** Test-only hook allowing HTTP integration tests to bind an in-memory Db adapter. */
+export function setDatabaseOverrideForTesting(db: Db | null): void {
+  databaseOverride = db;
 }
 
 export const collections = {
   accounts: "accounts",
   accountBalanceSnapshots: "account-balance-snapshots",
   auditLogs: "audit-logs",
+  bankSyncTokens: "bank-sync-tokens",
+  billingSubscriptions: "billing-subscriptions",
   budgets: "budgets",
   categories: "categories",
   categorizationRules: "categorization-rules",
@@ -51,9 +42,11 @@ export const collections = {
   monthlyReviews: "reviews",
   notificationPreferences: "notification-preferences",
   notifications: "notifications",
+  passwordResets: "password-resets",
   pushSubscriptions: "push-subscriptions",
   signupRequests: "signup-requests",
   profiles: "profiles",
+  receiptBlobs: "receipt-blobs",
   receipts: "receipts",
   reconciliations: "reconciliations",
   recurrenceRuns: "recurrence-runs",
@@ -70,11 +63,27 @@ export type CollectionName = (typeof collections)[keyof typeof collections];
 export type FinanceDocument = Document & { id?: number; createdAt?: Date; updatedAt?: Date };
 
 export async function getMongoClient(): Promise<MongoClient> {
-  return clientPromise;
+  if (!globalThis.__financeIntelliMongoClient) {
+    const uri = process.env.MONGODB_URI;
+    if (!uri) {
+      throw new Error("MONGODB_URI must be set for the Finance Intelli API");
+    }
+    const pending = new MongoClient(uri, {
+      maxPoolSize: 10,
+      minPoolSize: 0,
+      maxIdleTimeMS: 30_000,
+      serverSelectionTimeoutMS: 10_000,
+      retryReads: true,
+      retryWrites: true,
+    }).connect();
+    globalThis.__financeIntelliMongoClient = pending;
+  }
+  return globalThis.__financeIntelliMongoClient;
 }
 
 export async function getDatabase(): Promise<Db> {
-  return (await clientPromise).db(databaseName);
+  if (databaseOverride) return databaseOverride;
+  return (await getMongoClient()).db(databaseName);
 }
 
 export async function getCollection<T extends Document = FinanceDocument>(
@@ -83,7 +92,12 @@ export async function getCollection<T extends Document = FinanceDocument>(
   return (await getDatabase()).collection<T>(name);
 }
 
-export async function nextId(name: CollectionName, session?: ClientSession): Promise<number> {
+export async function allocateIds(
+  name: CollectionName,
+  count: number,
+  session?: ClientSession,
+): Promise<number> {
+  if (count <= 0) return 0;
   const database = await getDatabase();
   const counters = database.collection<{ _id: string; value: number }>("counters");
   const latestDocument = await database
@@ -101,7 +115,7 @@ export async function nextId(name: CollectionName, session?: ClientSession): Pro
           value: {
             $add: [
               { $max: [{ $ifNull: ["$value", 0] }, highestExistingId] },
-              1,
+              count,
             ],
           },
         },
@@ -109,8 +123,12 @@ export async function nextId(name: CollectionName, session?: ClientSession): Pro
     ],
     { upsert: true, returnDocument: "after", session },
   );
-  if (!result) throw new Error(`Unable to allocate an id for ${name}`);
-  return result.value;
+  if (!result) throw new Error(`Unable to allocate ids for ${name}`);
+  return result.value - count + 1;
+}
+
+export async function nextId(name: CollectionName, session?: ClientSession): Promise<number> {
+  return allocateIds(name, 1, session);
 }
 
 export function withoutMongoId<T extends Document>(document: T | null): Omit<T, "_id"> | null {
@@ -126,7 +144,10 @@ export function withoutMongoIds<T extends Document>(documents: T[]): Array<Omit<
 export async function withMongoTransaction<T>(
   operation: (session: ClientSession) => Promise<T>,
 ): Promise<T> {
-  const client = await clientPromise;
+  if (databaseOverride) {
+    return operation(undefined as unknown as ClientSession);
+  }
+  const client = await getMongoClient();
   const session = client.startSession();
   try {
     let value!: T;

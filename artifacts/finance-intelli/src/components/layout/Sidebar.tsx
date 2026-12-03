@@ -2,32 +2,33 @@ import { Link, useLocation } from 'wouter';
 import {
   LayoutDashboard, Wallet, PieChart, Target,
   CalendarDays, Bell, LineChart, FileText,
-  Settings, Sparkles, LogOut, Zap, Landmark, Route, HeartPulse, FolderKanban, SlidersHorizontal, Heart
+  Settings, Sparkles, LogOut, Zap, Landmark, Route, HeartPulse, FolderKanban, SlidersHorizontal, Heart, CreditCard
 } from 'lucide-react';
 import { useGetMe, useLogout } from '@workspace/api-client-react';
 import { clearToken } from '@/lib/api-client';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { customFetch } from '@workspace/api-client-react/custom-fetch';
 
 const sections = [
   {
     label: 'Daily money',
     items: [
-      { href: '/command',      label: 'Today', icon: Zap },
-      { href: '/transactions', label: 'Transactions', icon: Wallet },
-      { href: '/accounts',     label: 'Accounts',     icon: Landmark },
-      { href: '/budgets',      label: 'Budgets',      icon: PieChart },
-      { href: '/giving',       label: 'Giving',       icon: Heart },
-      { href: '/goals',        label: 'Goals',        icon: Target },
-      { href: '/notifications', label: 'Notifications', icon: Bell },
-    ]
+      { href: '/command',       label: 'Today', icon: Zap },
+      { href: '/transactions',  label: 'Transactions', icon: Wallet },
+      { href: '/accounts',      label: 'Accounts',     icon: Landmark },
+      { href: '/budgets',       label: 'Budgets',      icon: PieChart },
+      { href: '/giving',        label: 'Giving',       icon: Heart },
+      { href: '/goals',         label: 'Goals',        icon: Target },
+      { href: '/notifications', label: 'Notifications', icon: Bell, badgeKey: 'unread' as const },
+    ],
   },
   {
     label: 'Plan ahead',
     items: [
       { href: '/plan',      label: 'Forecast & imports', icon: Route },
-      { href: '/reminders', label: 'Bills & reminders', icon: Bell },
+      { href: '/reminders', label: 'Bills & reminders', icon: CalendarDays },
       { href: '/calendar',  label: 'Money calendar',  icon: CalendarDays },
-    ]
+    ],
   },
   {
     label: 'Review',
@@ -37,14 +38,15 @@ const sections = [
       { href: '/analytics', label: 'Analytics',   icon: LineChart },
       { href: '/reports',   label: 'Reports',     icon: FileText },
       { href: '/insights',  label: 'Smart Insights', icon: Sparkles },
-    ]
+    ],
   },
   {
-    label: 'More tools',
+    label: 'Workspace',
     items: [
-      { href: '/organize',  label: 'Workspace', icon: FolderKanban },
-      { href: '/studio',    label: 'Experience Studio', icon: SlidersHorizontal },
-    ]
+      { href: '/organize', label: 'Tax & Receipts', icon: FolderKanban },
+      { href: '/studio',   label: 'Experience Studio', icon: SlidersHorizontal },
+      { href: '/billing',  label: 'Plans & Billing', icon: CreditCard },
+    ],
   },
 ];
 
@@ -54,9 +56,23 @@ export default function Sidebar() {
   const logout = useLogout();
   const queryClient = useQueryClient();
 
+  const notificationsQuery = useQuery({
+    queryKey: ['notifications'],
+    queryFn: () => customFetch<{ items: Array<{ readAt?: string | null }>; unreadCount?: number }>('/api/notifications', { responseType: 'json' }),
+    staleTime: 30_000,
+  });
+
+  const unreadCount =
+    notificationsQuery.data?.unreadCount ??
+    (notificationsQuery.data?.items ?? []).filter((n) => !n.readAt).length;
+
   const handleLogout = () => {
     logout.mutate(undefined, {
-      onSuccess: () => { clearToken(); queryClient.clear(); setLocation('/login'); }
+      onSuccess: () => {
+        clearToken();
+        queryClient.clear();
+        setLocation('/login');
+      },
     });
   };
 
@@ -65,28 +81,34 @@ export default function Sidebar() {
     : 'U';
 
   return (
-    <aside className="hidden md:flex flex-col w-64 fixed inset-y-0 left-0 z-50 sidebar-gradient border-r border-border/40">
-
+    <aside className="hidden md:flex flex-col w-64 fixed inset-y-0 left-0 z-50 sidebar-gradient border-r border-border/50">
       {/* Logo */}
-      <div className="h-16 flex items-center px-5 border-b border-border/40 shrink-0">
-        <div className="flex items-center gap-3">
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-red-400 via-primary to-red-800 flex items-center justify-center shadow-md shadow-primary/30">
+      <div className="h-14 flex items-center justify-between px-5 border-b border-border/40 shrink-0">
+        <Link href="/command" className="flex items-center gap-3">
+          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-primary via-primary to-primary/70 flex items-center justify-center shadow-md shadow-primary/30">
             <Zap className="w-4 h-4 text-white" strokeWidth={2.5} />
           </div>
           <span className="font-display font-bold text-[17px] tracking-tight">Finance Intelli</span>
-        </div>
+        </Link>
       </div>
 
       {/* Nav */}
       <nav className="flex-1 overflow-y-auto px-3 py-5 space-y-6">
-        {sections.map(section => (
+        {sections.map((section) => (
           <div key={section.label}>
             <p className="text-[10px] font-semibold text-muted-foreground/60 uppercase tracking-[0.12em] px-3 mb-1.5">
               {section.label}
             </p>
             <div className="space-y-0.5">
-              {section.items.map(item => (
-                <NavItem key={item.href} {...item} isActive={location === item.href} />
+              {section.items.map((item) => (
+                <NavItem
+                  key={item.href}
+                  href={item.href}
+                  label={item.label}
+                  icon={item.icon}
+                  isActive={location === item.href}
+                  badge={item.badgeKey === 'unread' && unreadCount > 0 ? unreadCount : undefined}
+                />
               ))}
             </div>
           </div>
@@ -104,7 +126,9 @@ export default function Sidebar() {
           </div>
           <div className="flex-1 min-w-0">
             <p className="text-sm font-semibold leading-none truncate">{profile?.name || 'User'}</p>
-            <p className="text-[11px] text-muted-foreground mt-0.5 truncate">{profile?.occupation || 'Personal'}</p>
+            <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
+              {profile?.occupation || 'Personal'}
+            </p>
           </div>
           <button
             onClick={handleLogout}
@@ -119,8 +143,18 @@ export default function Sidebar() {
   );
 }
 
-function NavItem({ href, label, icon: Icon, isActive }: {
-  href: string; label: string; icon: any; isActive: boolean;
+function NavItem({
+  href,
+  label,
+  icon: Icon,
+  isActive,
+  badge,
+}: {
+  href: string;
+  label: string;
+  icon: any;
+  isActive: boolean;
+  badge?: number;
 }) {
   return (
     <Link
@@ -132,17 +166,21 @@ function NavItem({ href, label, icon: Icon, isActive }: {
           : 'text-muted-foreground hover:text-foreground hover:bg-white/5 dark:hover:bg-white/[0.04]',
       ].join(' ')}
     >
-      <div className={[
-        'w-6 h-6 rounded-lg flex items-center justify-center shrink-0 transition-all',
-        isActive
-          ? 'bg-primary/20 text-primary'
-          : 'text-muted-foreground group-hover:text-foreground',
-      ].join(' ')}>
+      <div
+        className={[
+          'w-6 h-6 rounded-lg flex items-center justify-center shrink-0 transition-all',
+          isActive ? 'bg-primary/20 text-primary' : 'text-muted-foreground group-hover:text-foreground',
+        ].join(' ')}
+      >
         <Icon className="w-3.5 h-3.5" strokeWidth={isActive ? 2.5 : 2} />
       </div>
-      {label}
-      {isActive && (
-        <span className="ml-auto w-1.5 h-1.5 rounded-full bg-primary" />
+      <span className="truncate">{label}</span>
+      {badge ? (
+        <span className="ml-auto inline-flex min-w-5 h-5 items-center justify-center rounded-full bg-primary px-1.5 text-[10px] font-bold text-primary-foreground">
+          {badge > 99 ? '99+' : badge}
+        </span>
+      ) : (
+        isActive && <span className="ml-auto w-1.5 h-1.5 rounded-full bg-primary" />
       )}
     </Link>
   );

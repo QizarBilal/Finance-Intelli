@@ -15,6 +15,7 @@ import recurringRouter from "./recurring";
 import reportsRouter from "./reports";
 import experiencesRouter from "./experiences";
 import productRouter from "./product";
+import billingRouter from "./billing";
 
 const router = Router();
 
@@ -34,5 +35,6 @@ router.use(recurringRouter);
 router.use(reportsRouter);
 router.use(experiencesRouter);
 router.use(productRouter);
+router.use(billingRouter);
 
 export default router;

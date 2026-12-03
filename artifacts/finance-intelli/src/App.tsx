@@ -11,6 +11,9 @@ const Dashboard = lazy(() => import('@/pages/dashboard'));
 const Signup = lazy(() => import('@/pages/signup'));
 const Approval = lazy(() => import('@/pages/approval'));
 const Login = lazy(() => import('@/pages/login'));
+const ForgotPassword = lazy(() => import('@/pages/forgot-password'));
+const ResetPassword = lazy(() => import('@/pages/reset-password'));
+const Billing = lazy(() => import('@/pages/billing'));
 const Transactions = lazy(() => import('@/pages/transactions'));
 const Budgets = lazy(() => import('@/pages/budgets'));
 const Giving = lazy(() => import('@/pages/giving'));
@@ -99,6 +102,7 @@ function MainApp() {
         <Route path="/analytics" component={Analytics} />
         <Route path="/reports" component={Reports} />
         <Route path="/settings" component={Settings} />
+        <Route path="/billing" component={Billing} />
         <Route path="/notifications" component={Notifications} />
         <Route path="/insights" component={Insights} />
         <Route component={NotFound} />
@@ -116,6 +120,12 @@ function Router() {
       </Route>
       <Route path="/signup">
         <AuthGuard component={Signup} isPublic />
+      </Route>
+      <Route path="/forgot-password">
+        <AuthGuard component={ForgotPassword} isPublic />
+      </Route>
+      <Route path="/reset-password">
+        <AuthGuard component={ResetPassword} isPublic />
       </Route>
       <Route path="/approval" component={Approval} />
       <Route path="/setup">

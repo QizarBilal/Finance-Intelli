@@ -46,7 +46,9 @@ export const SetupProfileResponse = zod.object({
   "profile": zod.object({
   "id": zod.number(),
   "username": zod.string(),
+  "email": zod.string().nullish(),
   "name": zod.string(),
+  "plan": zod.string().optional(),
   "occupation": zod.string().nullish(),
   "jobStatus": zod.string().nullish(),
   "incomeType": zod.string().nullish(),
@@ -77,7 +79,9 @@ export const LoginResponse = zod.object({
   "profile": zod.object({
   "id": zod.number(),
   "username": zod.string(),
+  "email": zod.string().nullish(),
   "name": zod.string(),
+  "plan": zod.string().optional(),
   "occupation": zod.string().nullish(),
   "jobStatus": zod.string().nullish(),
   "incomeType": zod.string().nullish(),
@@ -108,7 +112,9 @@ export const LogoutResponse = zod.object({
 export const GetMeResponse = zod.object({
   "id": zod.number(),
   "username": zod.string(),
+  "email": zod.string().nullish(),
   "name": zod.string(),
+  "plan": zod.string().optional(),
   "occupation": zod.string().nullish(),
   "jobStatus": zod.string().nullish(),
   "incomeType": zod.string().nullish(),
@@ -145,7 +151,9 @@ export const UpdateProfileBody = zod.object({
 export const UpdateProfileResponse = zod.object({
   "id": zod.number(),
   "username": zod.string(),
+  "email": zod.string().nullish(),
   "name": zod.string(),
+  "plan": zod.string().optional(),
   "occupation": zod.string().nullish(),
   "jobStatus": zod.string().nullish(),
   "incomeType": zod.string().nullish(),
@@ -182,7 +190,9 @@ export const ChangePasswordResponse = zod.object({
  * @summary Check if profile has been set up
  */
 export const CheckProfileExistsResponse = zod.object({
-  "exists": zod.boolean()
+  "exists": zod.boolean(),
+  "signupMode": zod.enum(['open', 'approval']).optional(),
+  "emailConfigured": zod.boolean().optional()
 })
 
 
@@ -409,11 +419,9 @@ export const ListBudgetsResponseItem = zod.object({
   "id": zod.number(),
   "name": zod.string(),
   "amount": zod.number(),
-  "spent": zod.number().nullish(),
-  "spentByCurrency": zod.array(zod.object({ "currency": zod.string(), "amount": zod.number() })).optional(),
+  "spent": zod.number(),
   "period": zod.enum(['daily', 'weekly', 'monthly', 'yearly', 'custom']),
   "category": zod.string().nullish(),
-  "currency": zod.string().nullish(),
   "color": zod.string().nullish(),
   "startDate": zod.string().nullish(),
   "endDate": zod.string().nullish(),
@@ -431,7 +439,6 @@ export const CreateBudgetBody = zod.object({
   "amount": zod.number(),
   "period": zod.enum(['daily', 'weekly', 'monthly', 'yearly', 'custom']),
   "category": zod.string().optional(),
-  "currency": zod.string().optional(),
   "color": zod.string().optional(),
   "startDate": zod.string().optional(),
   "endDate": zod.string().optional(),
@@ -442,11 +449,9 @@ export const CreateBudgetResponse = zod.object({
   "id": zod.number(),
   "name": zod.string(),
   "amount": zod.number(),
-  "spent": zod.number().nullish(),
-  "spentByCurrency": zod.array(zod.object({ "currency": zod.string(), "amount": zod.number() })).optional(),
+  "spent": zod.number(),
   "period": zod.enum(['daily', 'weekly', 'monthly', 'yearly', 'custom']),
   "category": zod.string().nullish(),
-  "currency": zod.string().nullish(),
   "color": zod.string().nullish(),
   "startDate": zod.string().nullish(),
   "endDate": zod.string().nullish(),
@@ -466,11 +471,9 @@ export const GetBudgetResponse = zod.object({
   "id": zod.number(),
   "name": zod.string(),
   "amount": zod.number(),
-  "spent": zod.number().nullish(),
-  "spentByCurrency": zod.array(zod.object({ "currency": zod.string(), "amount": zod.number() })).optional(),
+  "spent": zod.number(),
   "period": zod.enum(['daily', 'weekly', 'monthly', 'yearly', 'custom']),
   "category": zod.string().nullish(),
-  "currency": zod.string().nullish(),
   "color": zod.string().nullish(),
   "startDate": zod.string().nullish(),
   "endDate": zod.string().nullish(),
@@ -491,7 +494,6 @@ export const UpdateBudgetBody = zod.object({
   "amount": zod.number().optional(),
   "period": zod.enum(['daily', 'weekly', 'monthly', 'yearly', 'custom']).optional(),
   "category": zod.string().optional(),
-  "currency": zod.string().optional(),
   "color": zod.string().optional(),
   "startDate": zod.string().optional(),
   "endDate": zod.string().optional(),
@@ -502,11 +504,9 @@ export const UpdateBudgetResponse = zod.object({
   "id": zod.number(),
   "name": zod.string(),
   "amount": zod.number(),
-  "spent": zod.number().nullish(),
-  "spentByCurrency": zod.array(zod.object({ "currency": zod.string(), "amount": zod.number() })).optional(),
+  "spent": zod.number(),
   "period": zod.enum(['daily', 'weekly', 'monthly', 'yearly', 'custom']),
   "category": zod.string().nullish(),
-  "currency": zod.string().nullish(),
   "color": zod.string().nullish(),
   "startDate": zod.string().nullish(),
   "endDate": zod.string().nullish(),
@@ -982,5 +982,237 @@ export const GetInsightsResponseItem = zod.object({
   "trend": zod.string().nullish()
 })
 export const GetInsightsResponse = zod.array(GetInsightsResponseItem)
+
+
+/**
+ * @summary Self-serve SaaS workspace registration
+ */
+export const RegisterUserBody = zod.object({
+  "name": zod.string(),
+  "username": zod.string(),
+  "email": zod.string(),
+  "password": zod.string(),
+  "occupation": zod.string().optional(),
+  "jobStatus": zod.string().optional(),
+  "currency": zod.string().optional(),
+  "currencySymbol": zod.string().optional(),
+  "theme": zod.string().optional()
+})
+
+export const RegisterUserResponse = zod.object({
+  "token": zod.string(),
+  "profile": zod.object({
+  "id": zod.number(),
+  "username": zod.string(),
+  "email": zod.string().nullish(),
+  "name": zod.string(),
+  "plan": zod.string().optional(),
+  "occupation": zod.string().nullish(),
+  "jobStatus": zod.string().nullish(),
+  "incomeType": zod.string().nullish(),
+  "country": zod.string().nullish(),
+  "state": zod.string().nullish(),
+  "currency": zod.string().optional(),
+  "currencySymbol": zod.string().optional(),
+  "theme": zod.string().optional(),
+  "weekStarts": zod.string().optional(),
+  "salaryFrequency": zod.string().nullish(),
+  "photo": zod.string().nullish(),
+  "createdAt": zod.string().optional()
+})
+})
+
+
+/**
+ * @summary Request a password reset email link
+ */
+export const ForgotPasswordBody = zod.object({
+  "email": zod.string()
+})
+
+export const ForgotPasswordResponse = zod.object({
+  "message": zod.string()
+})
+
+
+/**
+ * @summary Complete password reset with one-time token
+ */
+export const ResetPasswordBody = zod.object({
+  "token": zod.string(),
+  "newPassword": zod.string()
+})
+
+export const ResetPasswordResponse = zod.object({
+  "message": zod.string()
+})
+
+
+/**
+ * @summary Get active plan, quotas, and payment gateway status
+ */
+export const GetBillingStatusResponse = zod.object({
+  "currentPlan": zod.enum(['starter', 'pro', 'wealth']),
+  "usage": zod.record(zod.string(), zod.unknown()),
+  "plans": zod.array(zod.record(zod.string(), zod.unknown())),
+  "providers": zod.object({
+  "stripe": zod.boolean().optional(),
+  "razorpay": zod.boolean().optional()
+})
+})
+
+
+/**
+ * @summary Create Stripe Checkout or Razorpay payment link session
+ */
+export const CreateBillingCheckoutBody = zod.object({
+  "plan": zod.enum(['pro', 'wealth']),
+  "interval": zod.enum(['monthly', 'annual']).optional(),
+  "provider": zod.enum(['stripe', 'razorpay']).optional(),
+  "currency": zod.enum(['USD', 'INR']).optional()
+})
+
+export const CreateBillingCheckoutResponse = zod.object({
+  "url": zod.string(),
+  "provider": zod.string()
+})
+
+
+/**
+ * @summary Create Stripe Customer Portal session
+ */
+export const CreateBillingPortalResponse = zod.object({
+  "url": zod.string()
+})
+
+
+/**
+ * @summary List financial accounts with live computed balances
+ */
+export const ListAccountsResponseItem = zod.object({
+  "id": zod.number(),
+  "name": zod.string(),
+  "type": zod.string(),
+  "currency": zod.string(),
+  "balance": zod.number()
+})
+export const ListAccountsResponse = zod.array(ListAccountsResponseItem)
+
+
+/**
+ * @summary List active webhook sync tokens
+ */
+export const ListBankSyncTokensResponseItem = zod.object({
+  "id": zod.number(),
+  "accountId": zod.number(),
+  "accountName": zod.string().optional(),
+  "label": zod.string(),
+  "tokenPrefix": zod.string(),
+  "syncCount": zod.number().optional()
+})
+export const ListBankSyncTokensResponse = zod.array(ListBankSyncTokensResponseItem)
+
+
+/**
+ * @summary Issue a scoped live bank alert webhook token
+ */
+export const CreateBankSyncTokenBody = zod.object({
+  "accountId": zod.number(),
+  "label": zod.string().optional()
+})
+
+export const CreateBankSyncTokenResponse = zod.object({
+  "id": zod.number(),
+  "token": zod.string(),
+  "tokenPrefix": zod.string()
+})
+
+
+/**
+ * @summary List stored receipts
+ */
+export const ListReceiptsResponseItem = zod.object({
+  "id": zod.number(),
+  "filename": zod.string(),
+  "merchant": zod.string().nullish(),
+  "amount": zod.number().nullish(),
+  "purchasedAt": zod.string().nullish(),
+  "ocrStatus": zod.string(),
+  "storageKey": zod.string().nullish(),
+  "storageBackend": zod.string().nullish()
+})
+export const ListReceiptsResponse = zod.array(ListReceiptsResponseItem)
+
+
+/**
+ * @summary Upload receipt file to S3/R2 or MongoDB and run OCR extraction
+ */
+export const UploadReceiptBody = zod.object({
+  "filename": zod.string(),
+  "mimeType": zod.string().optional(),
+  "contentBase64": zod.string(),
+  "rawText": zod.string().optional(),
+  "transactionId": zod.number().optional(),
+  "merchant": zod.string().optional(),
+  "amount": zod.number().optional(),
+  "purchasedAt": zod.string().optional()
+})
+
+export const UploadReceiptResponse = zod.object({
+  "id": zod.number(),
+  "filename": zod.string(),
+  "merchant": zod.string().nullish(),
+  "amount": zod.number().nullish(),
+  "purchasedAt": zod.string().nullish(),
+  "ocrStatus": zod.string(),
+  "storageKey": zod.string().nullish(),
+  "storageBackend": zod.string().nullish()
+})
+
+
+/**
+ * @summary List in-app notifications and preferences
+ */
+export const ListNotificationsResponse = zod.object({
+  "items": zod.array(zod.object({
+  "id": zod.number(),
+  "title": zod.string(),
+  "message": zod.string(),
+  "href": zod.string().nullish(),
+  "readAt": zod.string().nullish(),
+  "createdAt": zod.string()
+})),
+  "unreadCount": zod.number().optional(),
+  "preferences": zod.record(zod.string(), zod.unknown()).nullish()
+})
+
+
+/**
+ * @summary Delete all read notifications
+ */
+export const ClearReadNotificationsResponse = zod.object({
+  "deleted": zod.number().optional()
+})
+
+
+/**
+ * @summary Send a test notification to the current user
+ */
+export const SendTestNotificationResponse = zod.object({
+  "id": zod.number(),
+  "title": zod.string(),
+  "message": zod.string(),
+  "href": zod.string().nullish(),
+  "readAt": zod.string().nullish(),
+  "createdAt": zod.string()
+})
+
+
+/**
+ * @summary Mark all notifications as read
+ */
+export const MarkAllNotificationsReadResponse = zod.object({
+  "updated": zod.number().optional()
+})
 
 

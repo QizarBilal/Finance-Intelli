@@ -39,11 +39,11 @@ export default function Login() {
 
       {/* ── Left branding panel ── */}
       <div className="hidden lg:flex flex-col justify-between w-[52%] relative bg-gradient-to-br from-[hsl(224,22%,5%)] to-[hsl(224,24%,9%)] p-12 overflow-hidden">
-        <div className="absolute top-0 left-0 w-[600px] h-[600px] -translate-x-1/3 -translate-y-1/3 bg-primary/15 rounded-full blur-[100px] pointer-events-none" />
-        <div className="absolute bottom-0 right-0 w-[400px] h-[400px] translate-x-1/4 translate-y-1/4 bg-red-500/10 rounded-full blur-[80px] pointer-events-none" />
+        <div className="absolute top-0 left-0 w-[600px] h-[600px] -translate-x-1/3 -translate-y-1/3 bg-primary/20 rounded-full blur-[100px] pointer-events-none" />
+        <div className="absolute bottom-0 right-0 w-[400px] h-[400px] translate-x-1/4 translate-y-1/4 bg-primary/10 rounded-full blur-[80px] pointer-events-none" />
 
         <div className="flex items-center gap-3 z-10">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-red-400 via-primary to-red-800 flex items-center justify-center shadow-lg shadow-primary/30">
+          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-primary via-primary to-primary/70 flex items-center justify-center shadow-lg shadow-primary/30">
             <Zap className="w-[18px] h-[18px] text-white" strokeWidth={2.5} />
           </div>
           <span className="font-display font-bold text-lg text-white/90 tracking-tight">Finance Intelli</span>
@@ -89,12 +89,17 @@ export default function Login() {
 
           <form onSubmit={handleLogin} className="space-y-5">
             <div className="space-y-1.5">
-              <Label htmlFor="username">Username</Label>
+              <Label htmlFor="username">Username or Email</Label>
               <Input id="username" autoComplete="username" value={username} onChange={e => setUsername(e.target.value)}
-                className="h-11 bg-card/60 border-border/60 focus-visible:ring-primary/40" placeholder="your-username" />
+                className="h-11 bg-card/60 border-border/60 focus-visible:ring-primary/40" placeholder="alexm or you@company.com" />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="password">Password</Label>
+              <div className="flex items-center justify-between">
+                <Label htmlFor="password">Password</Label>
+                <Link href="/forgot-password" className="text-xs font-medium text-primary hover:text-primary/80 transition-colors">
+                  Forgot password?
+                </Link>
+              </div>
               <div className="relative">
                 <Input id="password" type={showPassword ? 'text' : 'password'} autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}
                   className="h-11 pr-10 bg-card/60 border-border/60 focus-visible:ring-primary/40" placeholder="••••••••" />

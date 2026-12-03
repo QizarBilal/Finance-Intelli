@@ -5,10 +5,13 @@ import { collections, getCollection, nextId, withoutMongoId } from "@workspace/d
 import { logger } from "../lib/logger";
 
 const configuredSecret = process.env.SESSION_SECRET;
-if (!configuredSecret || configuredSecret.length < 32) {
+if ((!configuredSecret || configuredSecret.length < 32) && process.env.NODE_ENV !== "test") {
   throw new Error("SESSION_SECRET is required and must contain at least 32 characters.");
 }
-const JWT_SECRET: string = configuredSecret;
+const JWT_SECRET: string =
+  configuredSecret && configuredSecret.length >= 32
+    ? configuredSecret
+    : "test-session-secret-for-finance-intelli-integration-suite";
 const ACCESS_COOKIE = "fi_access";
 const REFRESH_COOKIE = "fi_refresh";
 const secure = process.env.NODE_ENV === "production";

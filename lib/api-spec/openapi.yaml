@@ -920,6 +920,250 @@ paths:
                 items:
                   $ref: "#/components/schemas/Insight"
 
+  # SAAS AUTH EXTENSIONS
+  /auth/register:
+    post:
+      operationId: registerUser
+      tags: [auth]
+      summary: Self-serve SaaS workspace registration
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterInput"
+      responses:
+        "201":
+          description: Workspace created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+
+  /auth/forgot-password:
+    post:
+      operationId: forgotPassword
+      tags: [auth]
+      summary: Request a password reset email link
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ForgotPasswordInput"
+      responses:
+        "202":
+          description: Reset link dispatched if account exists
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+
+  /auth/reset-password:
+    post:
+      operationId: resetPassword
+      tags: [auth]
+      summary: Complete password reset with one-time token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResetPasswordInput"
+      responses:
+        "200":
+          description: Password updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+
+  # BILLING & ENTITLEMENTS
+  /billing/status:
+    get:
+      operationId: getBillingStatus
+      tags: [billing]
+      summary: Get active plan, quotas, and payment gateway status
+      responses:
+        "200":
+          description: Billing status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingStatus"
+
+  /billing/checkout:
+    post:
+      operationId: createBillingCheckout
+      tags: [billing]
+      summary: Create Stripe Checkout or Razorpay payment link session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckoutRequest"
+      responses:
+        "200":
+          description: Hosted checkout redirect URL
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckoutResponse"
+
+  /billing/portal:
+    post:
+      operationId: createBillingPortal
+      tags: [billing]
+      summary: Create Stripe Customer Portal session
+      responses:
+        "200":
+          description: Hosted billing portal URL
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PortalResponse"
+
+  # ACCOUNTS & LIVE BANK SYNC
+  /accounts:
+    get:
+      operationId: listAccounts
+      tags: [accounts]
+      summary: List financial accounts with live computed balances
+      responses:
+        "200":
+          description: Accounts list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Account"
+
+  /bank-sync/tokens:
+    get:
+      operationId: listBankSyncTokens
+      tags: [bank-sync]
+      summary: List active webhook sync tokens
+      responses:
+        "200":
+          description: Token list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/BankSyncToken"
+    post:
+      operationId: createBankSyncToken
+      tags: [bank-sync]
+      summary: Issue a scoped live bank alert webhook token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBankSyncTokenInput"
+      responses:
+        "201":
+          description: Token created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BankSyncTokenCreated"
+
+  # RECEIPT STORAGE & OCR
+  /receipts:
+    get:
+      operationId: listReceipts
+      tags: [receipts]
+      summary: List stored receipts
+      responses:
+        "200":
+          description: Receipts list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Receipt"
+
+  /receipts/upload:
+    post:
+      operationId: uploadReceipt
+      tags: [receipts]
+      summary: Upload receipt file to S3/R2 or MongoDB and run OCR extraction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UploadReceiptInput"
+      responses:
+        "201":
+          description: Stored receipt
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Receipt"
+
+  # NOTIFICATIONS
+  /notifications:
+    get:
+      operationId: listNotifications
+      tags: [notifications]
+      summary: List in-app notifications and preferences
+      responses:
+        "200":
+          description: Notification feed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationFeed"
+    delete:
+      operationId: clearReadNotifications
+      tags: [notifications]
+      summary: Delete all read notifications
+      responses:
+        "200":
+          description: Deleted count
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted:
+                    type: integer
+
+  /notifications/test:
+    post:
+      operationId: sendTestNotification
+      tags: [notifications]
+      summary: Send a test notification to the current user
+      responses:
+        "201":
+          description: Test notification delivered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationItem"
+
+  /notifications/read-all:
+    post:
+      operationId: markAllNotificationsRead
+      tags: [notifications]
+      summary: Mark all notifications as read
+      responses:
+        "200":
+          description: Updated count
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  updated:
+                    type: integer
+
 components:
   schemas:
     HealthStatus:
@@ -951,8 +1195,52 @@ components:
       properties:
         exists:
           type: boolean
+        signupMode:
+          type: string
+          enum: [open, approval]
+        emailConfigured:
+          type: boolean
       required:
         - exists
+
+    RegisterInput:
+      type: object
+      required: [name, username, email, password]
+      properties:
+        name:
+          type: string
+        username:
+          type: string
+        email:
+          type: string
+        password:
+          type: string
+        occupation:
+          type: string
+        jobStatus:
+          type: string
+        currency:
+          type: string
+        currencySymbol:
+          type: string
+        theme:
+          type: string
+
+    ForgotPasswordInput:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+
+    ResetPasswordInput:
+      type: object
+      required: [token, newPassword]
+      properties:
+        token:
+          type: string
+        newPassword:
+          type: string
 
     # AUTH
     ProfileSetup:
@@ -1018,7 +1306,11 @@ components:
           type: integer
         username:
           type: string
+        email:
+          type: ["string", "null"]
         name:
+          type: string
+        plan:
           type: string
         occupation:
           type: ["string", "null"]
@@ -1592,3 +1884,185 @@ components:
           type: ["number", "null"]
         trend:
           type: ["string", "null"]
+
+    # SAAS BILLING, ACCOUNTS, RECEIPTS & NOTIFICATIONS
+    BillingStatus:
+      type: object
+      required: [currentPlan, usage, plans, providers]
+      properties:
+        currentPlan:
+          type: string
+          enum: [starter, pro, wealth]
+        usage:
+          type: object
+          additionalProperties: true
+        plans:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        providers:
+          type: object
+          properties:
+            stripe:
+              type: boolean
+            razorpay:
+              type: boolean
+
+    CheckoutRequest:
+      type: object
+      required: [plan]
+      properties:
+        plan:
+          type: string
+          enum: [pro, wealth]
+        interval:
+          type: string
+          enum: [monthly, annual]
+        provider:
+          type: string
+          enum: [stripe, razorpay]
+        currency:
+          type: string
+          enum: [USD, INR]
+
+    CheckoutResponse:
+      type: object
+      required: [url, provider]
+      properties:
+        url:
+          type: string
+        provider:
+          type: string
+
+    PortalResponse:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+
+    Account:
+      type: object
+      required: [id, name, type, currency, balance]
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        type:
+          type: string
+        currency:
+          type: string
+        balance:
+          type: number
+
+    BankSyncToken:
+      type: object
+      required: [id, accountId, label, tokenPrefix]
+      properties:
+        id:
+          type: integer
+        accountId:
+          type: integer
+        accountName:
+          type: string
+        label:
+          type: string
+        tokenPrefix:
+          type: string
+        syncCount:
+          type: integer
+
+    CreateBankSyncTokenInput:
+      type: object
+      required: [accountId]
+      properties:
+        accountId:
+          type: integer
+        label:
+          type: string
+
+    BankSyncTokenCreated:
+      type: object
+      required: [id, token, tokenPrefix]
+      properties:
+        id:
+          type: integer
+        token:
+          type: string
+        tokenPrefix:
+          type: string
+
+    Receipt:
+      type: object
+      required: [id, filename, ocrStatus]
+      properties:
+        id:
+          type: integer
+        filename:
+          type: string
+        merchant:
+          type: ["string", "null"]
+        amount:
+          type: ["number", "null"]
+        purchasedAt:
+          type: ["string", "null"]
+        ocrStatus:
+          type: string
+        storageKey:
+          type: ["string", "null"]
+        storageBackend:
+          type: ["string", "null"]
+
+    UploadReceiptInput:
+      type: object
+      required: [filename, contentBase64]
+      properties:
+        filename:
+          type: string
+        mimeType:
+          type: string
+        contentBase64:
+          type: string
+        rawText:
+          type: string
+        transactionId:
+          type: integer
+        merchant:
+          type: string
+        amount:
+          type: number
+        purchasedAt:
+          type: string
+
+    NotificationItem:
+      type: object
+      required: [id, title, message, createdAt]
+      properties:
+        id:
+          type: integer
+        title:
+          type: string
+        message:
+          type: string
+        href:
+          type: ["string", "null"]
+        readAt:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+
+    NotificationFeed:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/NotificationItem"
+        unreadCount:
+          type: integer
+        preferences:
+          type: ["object", "null"]
+          additionalProperties: true
