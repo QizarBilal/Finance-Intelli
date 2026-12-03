@@ -177,4 +177,12 @@ router.post("/recurring/process", requireAuth, async (req, res) => {
   }
   res.json({ processed: results.length, results });
 });
+router.delete("/recurring/:id", requireAuth, async (req, res) => {
+  const r = await (await getCollection(collections.recurringRules)).deleteOne({
+    id: Number(req.params.id),
+    profileId: req.user!.userId,
+  });
+  if (!r.deletedCount) { res.sendStatus(404); return; }
+  res.sendStatus(204);
+});
 export default router;

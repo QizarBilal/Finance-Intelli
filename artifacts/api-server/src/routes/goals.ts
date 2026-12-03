@@ -16,6 +16,7 @@ import {
   ContributeToGoalBody,
 } from "@workspace/api-zod";
 import { writeAudit } from "../lib/audit";
+import { notifyUser } from "../lib/notifications";
 import { randomUUID } from "node:crypto";
 
 const router = Router();
@@ -247,6 +248,14 @@ router.post("/goals/:id/contribute", requireAuth, async (req, res) => {
     goal,
     contribution,
   });
+  if (goal?.isCompleted && !current.isCompleted) {
+    await notifyUser(
+      profileId,
+      `Goal reached: ${goal.name}`,
+      `Congratulations! You hit your target of ${goal.targetAmount}.`,
+      "/goals",
+    ).catch(() => undefined);
+  }
   res.json({ ...serialize(goal), contribution: clean(contribution) });
 });
 router.get("/goals/:id/contributions", requireAuth, async (req, res) => {

@@ -73,5 +73,9 @@
     "vite": "catalog:",
     "wouter": "^3.3.5",
     "zod": "catalog:"
+  },
+  "dependencies": {
+    "@zip.js/zip.js": "^2.25.1",
+    "pdfjs-dist": "^6.5.438"
   }
 }

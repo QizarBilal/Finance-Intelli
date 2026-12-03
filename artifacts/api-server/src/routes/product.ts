@@ -1,7 +1,10 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { Router } from "express";
+import officeCrypto from "officecrypto-tool";
+import * as XLSX from "xlsx";
 import {
+  allocateIds,
   collections,
   getCollection,
   nextId,
@@ -12,40 +15,37 @@ import {
 import { requireAuth, revokeSession } from "../middlewares/auth";
 import { getAccountBalance } from "../lib/accounts";
 import { writeAudit } from "../lib/audit";
+import { upsertTransactionCategory } from "../lib/categories";
+import { evaluateTransactionAlerts, notifyUser } from "../lib/notifications";
+import {
+  computeTransactionFingerprint,
+  parseBankAlertText,
+  parseStatementCsv,
+} from "../lib/imports";
+
 const router = Router(),
   active = { $in: [null, undefined] },
   text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
-const fp = (a: number, d: string, n: number, s: string, t: string) =>
-  createHash("sha256")
-    .update(
-      [a, d, n.toFixed(2), s.toLowerCase().replace(/\s+/g, " "), t].join("|"),
-    )
-    .digest("hex");
-function csv(input: string) {
-  const rows: string[][] = [];
-  let row: string[] = [],
-    v = "",
-    q = false;
-  for (let i = 0; i < input.length; i++) {
-    const c = input[i];
-    if (c === '"' && q && input[i + 1] === '"') {
-      v += '"';
-      i++;
-    } else if (c === '"') q = !q;
-    else if (c === "," && !q) {
-      row.push(v.trim());
-      v = "";
-    } else if ((c === "\n" || c === "\r") && !q) {
-      if (c === "\r" && input[i + 1] === "\n") i++;
-      row.push(v.trim());
-      v = "";
-      if (row.some(Boolean)) rows.push(row);
-      row = [];
-    } else v += c;
-  }
-  row.push(v.trim());
-  if (row.some(Boolean)) rows.push(row);
-  return rows;
+
+function matchesRule(
+  rule: any,
+  row: { amount: number; description: string; merchant?: string | null },
+) {
+  const actual = String(
+    rule.field === "amount"
+      ? row.amount
+      : rule.field === "merchant"
+        ? row.merchant ?? row.description
+        : (row as any)[rule.field] ?? "",
+  ).toLowerCase();
+  const expected = String(rule.value ?? "").toLowerCase();
+  if (rule.operator === "contains") return actual.includes(expected);
+  if (rule.operator === "starts_with") return actual.startsWith(expected);
+  if (rule.operator === "equals") return actual === expected;
+  const actualNum = Number(actual.replace(/,/g, ""));
+  const expectedNum = Number(expected.replace(/,/g, ""));
+  if (!Number.isFinite(actualNum) || !Number.isFinite(expectedNum)) return false;
+  return rule.operator === "greater_than" ? actualNum > expectedNum : actualNum < expectedNum;
 }
 router.get("/rules", requireAuth, async (req, res) =>
   res.json(
@@ -117,107 +117,264 @@ router.delete("/rules/:id", requireAuth, async (req, res) => {
   }
   res.sendStatus(204);
 });
-router.post("/imports/preview", requireAuth, async (req, res) => {
-  const accountId = Number(req.body?.accountId),
-    raw = text(req.body?.csv),
-    mapping = req.body?.mapping ?? {
-      date: "Date",
-      amount: "Amount",
-      description: "Description",
-      type: "Type",
-      category: "Category",
-    };
-  if (
-    !raw ||
-    !(await (
-      await getCollection(collections.accounts)
-    ).findOne({ id: accountId, profileId: req.user!.userId }))
-  ) {
-    res.status(400).json({ error: "An account and CSV content are required." });
+router.post("/imports/extract", requireAuth, async (req, res) => {
+  const filename = text(req.body?.filename) || "statement.xlsx";
+  const fileBase64 = text(req.body?.fileBase64);
+  const password = typeof req.body?.password === "string" ? req.body.password : "";
+  if (!fileBase64) {
+    res.status(400).json({ error: "Statement file content is required." });
     return;
   }
-  const parsed = csv(raw),
-    headers = parsed.shift() ?? [],
-    col = (n: string) =>
-      headers.findIndex(
-        (h) => h.toLowerCase() === text(mapping[n]).toLowerCase(),
-      ),
-    rows = parsed.slice(0, 10000).map((cells, index) => {
-      const rawAmount = cells[col("amount")] ?? "",
-        signed = Number(rawAmount.replace(/[^0-9.-]/g, "")),
-        rawType = (cells[col("type")] ?? "").trim().toLowerCase(),
-        type = /income|credit|received|refund|cashback|deposit|\bcr\b/.test(rawType)
-          ? "income"
-          : /expense|debit|paid|sent|withdraw|\bdr\b/.test(rawType)
-            ? "expense"
-            : signed < 0 ? "expense" : signed > 0 ? "income" : null,
-        amount = Math.abs(signed),
-        date = cells[col("date")] ?? "",
-        description = cells[col("description")] ?? "";
+
+  let buffer: Buffer = Buffer.from(fileBase64, "base64");
+  if (!buffer.length || buffer.length > 4 * 1024 * 1024) {
+    res.status(400).json({ error: "Statement file must be non-empty and under 4 MB." });
+    return;
+  }
+
+  // If the file is actually plain text / CSV / HTML disguised as .xls, extract directly
+  const headText = buffer.subarray(0, 512).toString("utf8");
+  const isSpreadsheetBinary =
+    (buffer[0] === 0x50 && buffer[1] === 0x4b) || // PK zip (.xlsx)
+    (buffer[0] === 0xd0 && buffer[1] === 0xcf); // OLE2 CFBF (.xls or encrypted .xlsx)
+
+  if (!isSpreadsheetBinary && !/^\s*</.test(headText) && /\r?\n/.test(headText)) {
+    res.json({ csv: buffer.toString("utf8"), filename });
+    return;
+  }
+
+  try {
+    if (isSpreadsheetBinary && officeCrypto.isEncrypted(buffer)) {
+      if (!password) {
+        res.status(422).json({
+          code: "PASSWORD_REQUIRED",
+          error: "This statement file is password-protected. Enter the file password to unlock it.",
+        });
+        return;
+      }
+      try {
+        buffer = await officeCrypto.decrypt(buffer, { password });
+      } catch {
+        res.status(422).json({
+          code: "INVALID_PASSWORD",
+          error: "The statement password did not match. Check the password and try again.",
+        });
+        return;
+      }
+    }
+
+    const workbook = XLSX.read(buffer, { type: "buffer", raw: false, cellDates: true });
+    if (!workbook.SheetNames.length) {
+      res.status(400).json({ error: "No worksheets were found inside this spreadsheet." });
+      return;
+    }
+
+    const sheetCsvs = workbook.SheetNames.map((name) => ({
+      name,
+      csv: XLSX.utils.sheet_to_csv(workbook.Sheets[name], { blankrows: false }),
+    })).filter((item) => item.csv.trim().length > 0);
+
+    if (!sheetCsvs.length) {
+      res.status(400).json({ error: "This spreadsheet appears to be empty." });
+      return;
+    }
+
+    let chosen = sheetCsvs[0];
+    for (const candidate of sheetCsvs) {
+      try {
+        parseStatementCsv(candidate.csv);
+        chosen = candidate;
+        break;
+      } catch {
+        // Keep searching sheets until a transaction table is found
+      }
+    }
+
+    res.json({ csv: chosen.csv, sheetName: chosen.name, filename });
+  } catch (error) {
+    res.status(400).json({
+      error: error instanceof Error ? error.message : "Could not read this Excel statement.",
+    });
+  }
+});
+
+router.post("/imports/preview", requireAuth, async (req, res) => {
+  const accountId = Number(req.body?.accountId);
+  const rawCsv = text(req.body?.csv);
+  const structuredRows = Array.isArray(req.body?.rows) ? req.body.rows : null;
+  const mapping = req.body?.mapping;
+
+  if (
+    (!rawCsv && (!structuredRows || structuredRows.length === 0)) ||
+    !(await (
+      await getCollection(collections.accounts)
+    ).findOne({ id: accountId, profileId: req.user!.userId, archivedAt: active }))
+  ) {
+    res.status(400).json({ error: "An active account and statement rows or CSV content are required." });
+    return;
+  }
+
+  let headers: string[] = [];
+  let parsedRows: Array<{
+    row: number;
+    date: string;
+    amount: number;
+    type: "income" | "expense" | null;
+    description: string;
+    category: string | null;
+    reference: string | null;
+    occurrence: number;
+    fingerprint: string;
+    valid: boolean;
+    reason: string | null;
+  }> = [];
+
+  if (structuredRows) {
+    const occurrences = new Map<string, number>();
+    parsedRows = structuredRows.slice(0, 10000).map((item: any, index: number) => {
+      const date = text(item?.date);
+      const amount = Number(item?.amount);
+      const type = item?.type === "income" || item?.type === "expense" ? item.type : null;
+      const description = text(item?.description).slice(0, 240);
+      const category = text(item?.category).slice(0, 80) || null;
+      const reference = text(item?.reference).slice(0, 80) || null;
+      const valid =
+        /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+        Number.isFinite(amount) &&
+        amount > 0 &&
+        Boolean(type) &&
+        Boolean(description);
+
+      let occurrence = Number.isInteger(Number(item?.occurrence)) && Number(item?.occurrence) >= 0
+        ? Number(item.occurrence)
+        : 0;
+      if (valid && !reference && item?.occurrence == null) {
+        const occKey = `${date}|${amount.toFixed(2)}|${description.toLowerCase().replace(/\s+/g, " ")}|${type}`;
+        occurrence = occurrences.get(occKey) ?? 0;
+        occurrences.set(occKey, occurrence + 1);
+      }
+
+      const reason = !/^\d{4}-\d{2}-\d{2}$/.test(date)
+        ? "Invalid date"
+        : !Number.isFinite(amount) || amount <= 0
+          ? "Invalid amount"
+          : !type
+            ? "Unknown transaction type"
+            : !description
+              ? "Description is required"
+              : null;
+
       return {
-        row: index + 2,
+        row: Number.isInteger(Number(item?.row)) ? Number(item.row) : index + 2,
         date,
-        amount,
+        amount: Number.isFinite(amount) ? Math.round(amount * 100) / 100 : 0,
         type,
         description,
-        category: cells[col("category")] || null,
-        fingerprint: type ? fp(accountId, date, amount, description, type) : "",
-        valid: /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(amount) && amount > 0 && Boolean(type) && Boolean(description.trim()),
-        reason: !/^\d{4}-\d{2}-\d{2}$/.test(date) ? "Invalid date" : !Number.isFinite(amount) || amount <= 0 ? "Invalid amount" : !type ? "Unknown transaction type" : !description.trim() ? "Description is required" : null,
+        category,
+        reference,
+        occurrence,
+        fingerprint: valid && type
+          ? computeTransactionFingerprint(accountId, date, amount, description, type, reference, occurrence)
+          : "",
+        valid,
+        reason,
       };
-    }),
-    existing: any[] = await (
-      await getCollection(collections.transactions)
-    )
-      .find({
-        profileId: req.user!.userId,
-        fingerprint: { $in: rows.map((r) => r.fingerprint) },
-        deletedAt: active,
-      })
-      .project({ fingerprint: 1 })
+    });
+  } else {
+    let parsed;
+    try {
+      parsed = parseStatementCsv(rawCsv, mapping);
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : "Could not parse CSV statement." });
+      return;
+    }
+    headers = parsed.headers;
+    parsedRows = parsed.rows.map((item) => ({
+      ...item,
+      description: item.description.slice(0, 240),
+      category: item.category ? item.category.slice(0, 80) : null,
+      fingerprint:
+        item.valid && item.type
+          ? computeTransactionFingerprint(
+              accountId,
+              item.date,
+              item.amount,
+              item.description,
+              item.type,
+              item.reference,
+              item.occurrence,
+            )
+          : "",
+    }));
+  }
+
+  const fingerprints = parsedRows.map((r) => r.fingerprint).filter(Boolean);
+  const [existing, categories, rules]: [any[], any[], any[]] = await Promise.all([
+    fingerprints.length
+      ? (await getCollection(collections.transactions))
+          .find({
+            profileId: req.user!.userId,
+            fingerprint: { $in: fingerprints },
+            deletedAt: active,
+          })
+          .project({ fingerprint: 1 })
+          .toArray()
+      : Promise.resolve([]),
+    (await getCollection(collections.categories)).find({ profileId: req.user!.userId }).toArray(),
+    (await getCollection(collections.categorizationRules))
+      .find({ profileId: req.user!.userId, enabled: true })
+      .sort({ priority: 1 })
       .toArray(),
-    categories: any[] = await (await getCollection(collections.categories)).find({ profileId: req.user!.userId }).toArray(),
-    rules: any[] = await (await getCollection(collections.categorizationRules))
-      .find({ profileId: req.user!.userId, enabled: true }).sort({ priority: 1 }).toArray(),
-    seen = new Set<string>(),
-    existingFingerprints = new Set(existing.map((r) => r.fingerprint)),
-    preview = rows.map((r) => {
-      const duplicate = Boolean(r.fingerprint) && (existingFingerprints.has(r.fingerprint) || seen.has(r.fingerprint));
-      if (r.fingerprint) seen.add(r.fingerprint);
-      const match = rules.find((rule) => {
-        const actual = String(rule.field === "amount" ? r.amount : rule.field === "merchant" ? r.description : (r as any)[rule.field] ?? "").toLowerCase();
-        const expected = String(rule.value).toLowerCase();
-        return rule.operator === "contains" ? actual.includes(expected)
-          : rule.operator === "starts_with" ? actual.startsWith(expected)
-            : rule.operator === "equals" ? actual === expected
-              : rule.operator === "greater_than" ? Number(actual) > Number(expected)
-                : Number(actual) < Number(expected);
-      });
-      const suggested = match?.categoryId ? categories.find(category => category.id === match.categoryId && [category.type, "both"].includes(r.type)) : null;
-      const named = !match && r.category ? categories.find(category => category.name?.toLowerCase() === r.category?.toLowerCase() && [category.type, "both"].includes(r.type)) : null;
-      return { ...r, category: suggested?.name ?? named?.name ?? r.category ?? null, categorySource: suggested || named ? "rule" : r.category ? "statement" : null, duplicate };
-    }),
-    now = new Date(),
-    batch: any = {
-      id: await nextId(collections.importBatches),
-      profileId: req.user!.userId,
-      accountId,
-      filename: text(req.body?.filename) || "statement.csv",
-      totalRows: rows.length,
-      duplicateRows: preview.filter((r) => r.duplicate).length,
-      mapping,
-      status: "preview",
-      createdAt: now,
-      updatedAt: now,
+  ]);
+
+  const seen = new Set<string>();
+  const existingFingerprints = new Set(existing.map((r) => r.fingerprint));
+  const preview = parsedRows.map((r) => {
+    const duplicate = Boolean(r.fingerprint) && (existingFingerprints.has(r.fingerprint) || seen.has(r.fingerprint));
+    if (r.fingerprint) seen.add(r.fingerprint);
+    const match = rules.find((rule) => matchesRule(rule, r));
+    const suggested = match?.categoryId
+      ? categories.find((category) => category.id === match.categoryId && [category.type, "both"].includes(r.type))
+      : null;
+    const named = !match && r.category
+      ? categories.find(
+          (category) =>
+            category.name?.toLowerCase() === r.category?.toLowerCase() &&
+            [category.type, "both"].includes(r.type),
+        )
+      : null;
+    return {
+      ...r,
+      category: suggested?.name ?? named?.name ?? r.category ?? null,
+      categorySource: suggested ? "rule" : r.category ? "statement" : null,
+      merchant: match?.merchant ?? null,
+      duplicate,
+      skip: false,
     };
+  });
+
+  const now = new Date();
+  const batch: any = {
+    id: await nextId(collections.importBatches),
+    profileId: req.user!.userId,
+    accountId,
+    filename: text(req.body?.filename) || "statement.csv",
+    totalRows: parsedRows.length,
+    duplicateRows: preview.filter((r) => r.duplicate).length,
+    mapping: mapping ?? null,
+    status: "preview",
+    createdAt: now,
+    updatedAt: now,
+  };
   await (await getCollection(collections.importBatches)).insertOne(batch);
   res.json({
     batchId: batch.id,
     headers,
     rows: preview,
-    validRows: preview.filter((r) => r.valid && !r.duplicate).length,
+    validRows: preview.filter((r) => r.valid && !r.duplicate && !r.skip).length,
   });
 });
+
 router.post("/imports/:batchId/commit", requireAuth, async (req, res) => {
   if (!Array.isArray(req.body?.rows)) {
     res.status(400).json({ error: "Import preview rows are required." });
@@ -226,66 +383,215 @@ router.post("/imports/:batchId/commit", requireAuth, async (req, res) => {
   const userId = req.user!.userId;
   const result = await withMongoTransaction(async (session) => {
     const batches = await getCollection(collections.importBatches);
-    const batch: any = await batches.findOne({
-      id: Number(req.params.batchId), profileId: userId, status: "preview",
-    }, { session });
+    const batch: any = await batches.findOne(
+      { id: Number(req.params.batchId), profileId: userId, status: "preview" },
+      { session },
+    );
     if (!batch) return null;
+
     const categoriesCol = await getCollection(collections.categories);
     const categories: any[] = await categoriesCol.find({ profileId: userId }, { session }).toArray();
     const rules: any[] = await (await getCollection(collections.categorizationRules))
-      .find({ profileId: userId, enabled: true }, { session }).sort({ priority: 1 }).toArray();
+      .find({ profileId: userId, enabled: true }, { session })
+      .sort({ priority: 1 })
+      .toArray();
     const txs = await getCollection(collections.transactions);
+
     const sourceRows = req.body.rows.slice(0, 10000);
-    const requested = sourceRows.filter((row: any) =>
-      ["income", "expense"].includes(row.type) &&
-      /^\d{4}-\d{2}-\d{2}$/.test(String(row.date)) && Number.isFinite(Number(row.amount)) &&
-      Number(row.amount) > 0 && Number(row.amount) <= 1_000_000_000 && text(row.description).length > 0,
+    const activeRows = sourceRows.filter((row: any) => !row?.skip);
+    const requested = activeRows.filter(
+      (row: any) =>
+        ["income", "expense"].includes(row?.type) &&
+        /^\d{4}-\d{2}-\d{2}$/.test(String(row?.date)) &&
+        Number.isFinite(Number(row?.amount)) &&
+        Number(row?.amount) > 0 &&
+        Number(row?.amount) <= 1_000_000_000 &&
+        text(row?.description).length > 0,
     );
-    const docs: any[] = [], seen = new Set<string>();
-    let duplicatesSkipped = 0, invalidSkipped = req.body.rows.length - sourceRows.length + sourceRows.length - requested.length;
-    for (const row of requested) {
-      const description = text(row.description).slice(0, 240), amount = Number(row.amount), type = row.type;
-      const fingerprint = fp(batch.accountId, row.date, amount, description, type);
-      if (seen.has(fingerprint) || await txs.findOne({ profileId: userId, fingerprint, deletedAt: active }, { session })) {
-        duplicatesSkipped++; continue;
+
+    const invalidSkipped = activeRows.length - requested.length + (req.body.rows.length - sourceRows.length);
+    const userSkipped = sourceRows.length - activeRows.length;
+
+    const occurrences = new Map<string, number>();
+    const prepared = requested.map((row: any) => {
+      const description = text(row.description).slice(0, 240);
+      const amount = Math.round(Number(row.amount) * 100) / 100;
+      const type = row.type as "income" | "expense";
+      const reference = text(row.reference).slice(0, 80) || null;
+      let occurrence = Number.isInteger(Number(row.occurrence)) && Number(row.occurrence) >= 0
+        ? Number(row.occurrence)
+        : 0;
+      if (!reference && row.occurrence == null) {
+        const occKey = `${row.date}|${amount.toFixed(2)}|${description.toLowerCase().replace(/\s+/g, " ")}|${type}`;
+        occurrence = occurrences.get(occKey) ?? 0;
+        occurrences.set(occKey, occurrence + 1);
       }
-      seen.add(fingerprint);
-      const match = rules.find((rule) => {
-          const actual = String(rule.field === "amount" ? amount : rule.field === "merchant" ? row.merchant ?? row.description : row[rule.field] ?? "").toLowerCase(),
-            expected = String(rule.value).toLowerCase();
-          return rule.operator === "contains" ? actual.includes(expected)
-            : rule.operator === "starts_with" ? actual.startsWith(expected)
-              : rule.operator === "equals" ? actual === expected
-                : rule.operator === "greater_than" ? Number(actual) > Number(expected)
-                  : Number(actual) < Number(expected);
-        }),
-        chosen = row.categoryEdited ? categories.find((candidate) => candidate.name?.toLowerCase() === text(row.category).toLowerCase() && [candidate.type, "both"].includes(type)) : null,
-        category = row.categoryEdited ? chosen : categories.find((candidate) =>
-          (match?.categoryId && candidate.id === match.categoryId && [candidate.type, "both"].includes(type)) ||
-          (!match && candidate.name?.toLowerCase() === text(row.category).toLowerCase() && [candidate.type, "both"].includes(type)),
-        );
+      const fingerprint = computeTransactionFingerprint(
+        batch.accountId,
+        row.date,
+        amount,
+        description,
+        type,
+        reference,
+        occurrence,
+      );
+      return { row, description, amount, type, reference, occurrence, fingerprint };
+    });
+
+    const allFingerprints = Array.from(new Set(prepared.map((item: { fingerprint: string }) => item.fingerprint)));
+    const existingRows = allFingerprints.length
+      ? await txs
+          .find(
+            { profileId: userId, fingerprint: { $in: allFingerprints }, deletedAt: active },
+            { projection: { fingerprint: 1 }, session },
+          )
+          .toArray()
+      : [];
+    const existingFingerprints = new Set(existingRows.map((item: any) => item.fingerprint));
+
+    const seen = new Set<string>();
+    const accepted: typeof prepared = [];
+    let duplicatesSkipped = 0;
+
+    for (const item of prepared) {
+      if (existingFingerprints.has(item.fingerprint) || seen.has(item.fingerprint)) {
+        duplicatesSkipped++;
+        continue;
+      }
+      seen.add(item.fingerprint);
+      accepted.push(item);
+    }
+
+    const categoryCache = new Map<string, { id: number; name: string }>();
+    for (const cat of categories) {
+      if (cat.normalizedName) {
+        categoryCache.set(`${cat.normalizedName}:${cat.type}`, { id: cat.id, name: cat.name });
+      }
+    }
+
+    const resolveCategoryId = async (name: string | null, type: "income" | "expense") => {
+      const cleanName = text(name).slice(0, 80);
+      if (!cleanName) return { id: null, name: null };
+      const norm = cleanName.toLocaleLowerCase();
+      const cached = categoryCache.get(`${norm}:${type}`) ?? categoryCache.get(`${norm}:both`);
+      if (cached) return cached;
+      const newId = await upsertTransactionCategory(userId, cleanName, type, false, session);
+      if (newId != null) {
+        const entry = { id: newId, name: cleanName };
+        categoryCache.set(`${norm}:${type}`, entry);
+        return entry;
+      }
+      return { id: null, name: cleanName };
+    };
+
+    const startId = accepted.length ? await allocateIds(collections.transactions, accepted.length, session) : 0;
+    const now = new Date();
+    const docs: any[] = [];
+
+    for (let i = 0; i < accepted.length; i++) {
+      const { row, description, amount, type, reference, fingerprint } = accepted[i];
+      const match = rules.find((rule) =>
+        matchesRule(rule, { amount, description, merchant: row.merchant ?? description }),
+      );
+      const chosen = row.categoryEdited
+        ? categories.find(
+            (candidate) =>
+              candidate.name?.toLowerCase() === text(row.category).toLowerCase() &&
+              [candidate.type, "both"].includes(type),
+          )
+        : null;
+      const matchedCategory = row.categoryEdited
+        ? chosen
+        : categories.find(
+            (candidate) =>
+              (match?.categoryId && candidate.id === match.categoryId && [candidate.type, "both"].includes(type)) ||
+              (!match &&
+                candidate.name?.toLowerCase() === text(row.category).toLowerCase() &&
+                [candidate.type, "both"].includes(type)),
+          );
+
+      let categoryId = matchedCategory?.id ?? null;
+      let categoryName = matchedCategory?.name ?? (text(row.category).slice(0, 80) || null);
+      if (!categoryId && categoryName) {
+        const upserted = await resolveCategoryId(categoryName, type);
+        categoryId = upserted.id;
+        categoryName = upserted.name;
+      }
+
       docs.push({
-        id: await nextId(collections.transactions, session), profileId: userId, accountId: batch.accountId,
-        importBatchId: batch.id, categoryId: category?.id ?? null, type,
-        direction: type === "income" ? "credit" : "debit", amount, date: row.date,
-        description, category: category?.name ?? (text(row.category).slice(0, 80) || null),
-        merchant: match?.merchant ?? null, status: "cleared", fingerprint, version: 1,
-        createdAt: new Date(), updatedAt: new Date(), deletedAt: null,
+        id: startId + i,
+        profileId: userId,
+        accountId: batch.accountId,
+        importBatchId: batch.id,
+        categoryId,
+        type,
+        direction: type === "income" ? "credit" : "debit",
+        amount,
+        date: row.date,
+        description,
+        category: categoryName,
+        merchant: text(row.merchant).slice(0, 120) || match?.merchant || null,
+        reference,
+        status: "cleared",
+        fingerprint,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
       });
     }
-    const now = new Date();
+
     if (docs.length) await txs.insertMany(docs, { ordered: true, session });
-    await batches.updateOne({ id: batch.id, profileId: userId, status: "preview" }, {
-      $set: { status: "completed", importedRows: docs.length, duplicateRows: duplicatesSkipped, invalidRows: invalidSkipped, updatedAt: now },
-    }, { session });
-    return { batchId: batch.id, imported: docs.length, duplicatesSkipped, invalidSkipped };
+    await batches.updateOne(
+      { id: batch.id, profileId: userId, status: "preview" },
+      {
+        $set: {
+          status: "completed",
+          importedRows: docs.length,
+          duplicateRows: duplicatesSkipped,
+          invalidRows: invalidSkipped,
+          skippedRows: userSkipped,
+          updatedAt: now,
+        },
+      },
+      { session },
+    );
+    return {
+      batchId: batch.id,
+      accountId: batch.accountId,
+      imported: docs.length,
+      duplicatesSkipped,
+      invalidSkipped,
+      userSkipped,
+      categoriesTouched: Array.from(new Set(docs.map((d) => d.category).filter(Boolean))) as string[],
+    };
   });
   if (!result) {
     res.status(409).json({ error: "Import preview is missing or already committed." });
     return;
   }
   await writeAudit(req, "import", "import_batch", result.batchId, null, result);
-  res.status(201).json(result);
+  if (result.imported > 0) {
+    await notifyUser(
+      userId,
+      `Statement import complete`,
+      `Imported ${result.imported} transaction${result.imported === 1 ? "" : "s"}${result.duplicatesSkipped ? ` (${result.duplicatesSkipped} duplicate${result.duplicatesSkipped === 1 ? "" : "s"} skipped)` : ""}.`,
+      "/transactions",
+    ).catch(() => undefined);
+    for (const cat of result.categoriesTouched.slice(0, 8)) {
+      await evaluateTransactionAlerts(userId, result.accountId, cat);
+    }
+    if (!result.categoriesTouched.length) {
+      await evaluateTransactionAlerts(userId, result.accountId, null);
+    }
+  }
+  res.status(201).json({
+    batchId: result.batchId,
+    imported: result.imported,
+    duplicatesSkipped: result.duplicatesSkipped,
+    invalidSkipped: result.invalidSkipped,
+    userSkipped: result.userSkipped,
+  });
 });
 
 router.get("/imports", requireAuth, async (req, res) => {
@@ -317,20 +623,215 @@ router.delete("/imports/:batchId", requireAuth, async (req, res) => {
   await writeAudit(req, "undo_import", "import_batch", undone.batchId, null, undone);
   res.json(undone);
 });
+
+const hashSyncToken = (token: string) => createHash("sha256").update(token).digest("hex");
+
+router.get("/bank-sync/tokens", requireAuth, async (req, res) => {
+  const tokens: any[] = withoutMongoIds(
+    await (await getCollection(collections.bankSyncTokens))
+      .find({ profileId: req.user!.userId, revokedAt: active })
+      .sort({ createdAt: -1 })
+      .toArray(),
+  );
+  const accounts: any[] = await (await getCollection(collections.accounts))
+    .find({ profileId: req.user!.userId })
+    .toArray();
+  const names = new Map(accounts.map((a) => [a.id, a.name]));
+  res.json(
+    tokens.map(({ tokenHash: _hash, ...item }) => ({
+      ...item,
+      accountName: names.get(item.accountId) ?? "Account",
+    })),
+  );
+});
+
+router.post("/bank-sync/tokens", requireAuth, async (req, res) => {
+  const accountId = Number(req.body?.accountId);
+  const label = text(req.body?.label) || "Live bank alert feed";
+  const account = await (await getCollection(collections.accounts)).findOne({
+    id: accountId,
+    profileId: req.user!.userId,
+    archivedAt: active,
+  });
+  if (!account) {
+    res.status(404).json({ error: "Select an active account for live sync." });
+    return;
+  }
+  const secret = `fi_sync_${randomBytes(24).toString("base64url")}`;
+  const now = new Date();
+  const doc: any = {
+    id: await nextId(collections.bankSyncTokens),
+    profileId: req.user!.userId,
+    accountId,
+    label: label.slice(0, 80),
+    tokenHash: hashSyncToken(secret),
+    tokenPrefix: secret.slice(0, 14),
+    lastSyncedAt: null,
+    syncCount: 0,
+    revokedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await (await getCollection(collections.bankSyncTokens)).insertOne(doc);
+  await writeAudit(req, "create", "bank_sync_token", doc.id, null, { accountId, label: doc.label });
+  res.status(201).json({
+    id: doc.id,
+    accountId,
+    accountName: account.name,
+    label: doc.label,
+    tokenPrefix: doc.tokenPrefix,
+    token: secret,
+    createdAt: now.toISOString(),
+  });
+});
+
+router.delete("/bank-sync/tokens/:id", requireAuth, async (req, res) => {
+  const updated = await (await getCollection(collections.bankSyncTokens)).findOneAndUpdate(
+    { id: Number(req.params.id), profileId: req.user!.userId, revokedAt: active },
+    { $set: { revokedAt: new Date(), updatedAt: new Date() } },
+    { returnDocument: "after" },
+  );
+  if (!updated) {
+    res.status(404).json({ error: "Sync connection not found" });
+    return;
+  }
+  await writeAudit(req, "revoke", "bank_sync_token", Number(req.params.id));
+  res.sendStatus(204);
+});
+
+router.post("/bank-sync/webhook", async (req, res) => {
+  const auth = req.headers.authorization;
+  const rawToken =
+    (typeof req.headers["x-webhook-secret"] === "string" ? req.headers["x-webhook-secret"].trim() : "") ||
+    (auth?.startsWith("Bearer ") ? auth.slice(7).trim() : "");
+  if (!rawToken) {
+    res.status(401).json({ error: "Missing webhook secret token." });
+    return;
+  }
+  const tokensCol = await getCollection(collections.bankSyncTokens);
+  const tokenDoc: any = await tokensCol.findOne({
+    tokenHash: hashSyncToken(rawToken),
+    revokedAt: active,
+  });
+  if (!tokenDoc) {
+    res.status(401).json({ error: "Invalid or revoked webhook secret." });
+    return;
+  }
+
+  const account = await (await getCollection(collections.accounts)).findOne({
+    id: tokenDoc.accountId,
+    profileId: tokenDoc.profileId,
+    archivedAt: active,
+  });
+  if (!account) {
+    res.status(404).json({ error: "Linked account is archived or missing." });
+    return;
+  }
+
+  const rawMessage = text(req.body?.text ?? req.body?.message ?? req.body?.sms ?? req.body?.body);
+  const parsedAlert = rawMessage ? parseBankAlertText(rawMessage) : null;
+
+  const amount = Number(req.body?.amount ?? parsedAlert?.amount);
+  const type = ["income", "expense"].includes(req.body?.type)
+    ? (req.body.type as "income" | "expense")
+    : parsedAlert?.type ?? null;
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(text(req.body?.date))
+    ? text(req.body?.date)
+    : parsedAlert?.date ?? new Date().toISOString().slice(0, 10);
+  const description = (text(req.body?.description) || parsedAlert?.description || "").slice(0, 240);
+  const reference = (text(req.body?.reference) || parsedAlert?.reference || "").slice(0, 80) || null;
+
+  if (!type || !Number.isFinite(amount) || amount <= 0 || amount > 1_000_000_000 || !description) {
+    res.status(400).json({
+      error: "Could not extract a valid debit/credit amount and description from the payload.",
+    });
+    return;
+  }
+
+  const roundedAmount = Math.round(amount * 100) / 100;
+  const fingerprint = computeTransactionFingerprint(
+    tokenDoc.accountId,
+    date,
+    roundedAmount,
+    description,
+    type,
+    reference,
+    0,
+  );
+  const txsCol = await getCollection(collections.transactions);
+  if (await txsCol.findOne({ profileId: tokenDoc.profileId, fingerprint, deletedAt: active })) {
+    res.json({ status: "duplicate", fingerprint });
+    return;
+  }
+
+  const [rules, categories]: [any[], any[]] = await Promise.all([
+    (await getCollection(collections.categorizationRules))
+      .find({ profileId: tokenDoc.profileId, enabled: true })
+      .sort({ priority: 1 })
+      .toArray(),
+    (await getCollection(collections.categories)).find({ profileId: tokenDoc.profileId }).toArray(),
+  ]);
+  const match = rules.find((rule) => matchesRule(rule, { amount: roundedAmount, description }));
+  const matchedCat = match?.categoryId
+    ? categories.find((c) => c.id === match.categoryId && [c.type, "both"].includes(type))
+    : null;
+  const explicitCat = !matchedCat && text(req.body?.category) ? text(req.body.category).slice(0, 80) : null;
+  const categoryId = matchedCat?.id ?? (explicitCat ? await upsertTransactionCategory(tokenDoc.profileId, explicitCat, type, true) : null);
+  const categoryName = matchedCat?.name ?? explicitCat ?? null;
+
+  const now = new Date();
+  const tx: any = {
+    id: await nextId(collections.transactions),
+    profileId: tokenDoc.profileId,
+    accountId: tokenDoc.accountId,
+    categoryId,
+    transferGroupId: null,
+    type,
+    direction: type === "income" ? "credit" : "debit",
+    amount: roundedAmount,
+    date,
+    description,
+    category: categoryName,
+    merchant: text(req.body?.merchant).slice(0, 120) || match?.merchant || null,
+    reference,
+    paymentMethod: text(req.body?.paymentMethod) || "Bank Alert",
+    status: "cleared",
+    source: "bank_sync_webhook",
+    fingerprint,
+    version: 1,
+    deletedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await txsCol.insertOne(tx);
+  await tokensCol.updateOne(
+    { id: tokenDoc.id },
+    { $set: { lastSyncedAt: now, updatedAt: now }, $inc: { syncCount: 1 } },
+  );
+  await notifyUser(
+    tokenDoc.profileId,
+    `Live bank alert recorded`,
+    `${tx.type === "income" ? "Credit" : "Debit"} of ${tx.amount} at ${tx.description} (${account.name}).`,
+    "/transactions",
+  ).catch(() => undefined);
+  await evaluateTransactionAlerts(tokenDoc.profileId, tx.accountId, tx.category);
+  res.status(201).json({ status: "imported", transaction: withoutMongoId(tx) });
+});
 router.get("/planning/forecast", requireAuth, async (req, res) => {
   const days = Math.min(365, Math.max(7, Number(req.query.days ?? 90))),
     since = new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10),
     accounts: any[] = await (
       await getCollection(collections.accounts)
     )
-      .find({ profileId: req.user!.userId, archivedAt: null })
+      .find({ profileId: req.user!.userId, archivedAt: active })
       .toArray(),
     txs: any[] = await (
       await getCollection(collections.transactions)
     )
       .find({
         profileId: req.user!.userId,
-        deletedAt: null,
+        deletedAt: active,
+        status: { $nin: ["void", "pending"] },
         date: { $gte: since },
       })
       .toArray(),
@@ -548,6 +1049,7 @@ router.get("/privacy/export", requireAuth, async (req, res) => {
     notifications: collections.notifications,
     notificationPreferences: collections.notificationPreferences,
     importBatches: collections.importBatches,
+    bankSyncTokens: collections.bankSyncTokens,
     reconciliations: collections.reconciliations,
     accountBalanceSnapshots: collections.accountBalanceSnapshots,
     householdMembers: collections.householdMembers,

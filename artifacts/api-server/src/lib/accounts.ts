@@ -21,7 +21,7 @@ export async function getAccountBalance(profileId: number, accountId: number): P
   const account = await accounts.findOne({ id: accountId, profileId });
   if (!account) throw Object.assign(new Error("Account not found"), { status: 404 });
   const [movement] = await transactions.aggregate<{ total: number }>([
-    { $match: { profileId, accountId, deletedAt: null, status: { $ne: "void" } } },
+    { $match: { profileId, accountId, deletedAt: { $in: [null, undefined] }, status: { $in: ["cleared", "reconciled", null] } } },
     { $group: { _id: null, total: { $sum: { $cond: [{ $eq: ["$direction", "credit"] }, "$amount", { $multiply: ["$amount", -1] }] } } } },
   ]).toArray();
   return Number(account.openingBalance ?? 0) + Number(movement?.total ?? 0);

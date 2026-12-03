@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { useListBudgets, useCreateBudget, useUpdateBudget, useDeleteBudget, Budget } from '@workspace/api-client-react';
+import { useListBudgets, useCreateBudget, useUpdateBudget, useDeleteBudget, useListCategories, Budget } from '@workspace/api-client-react';
 import { Plus, Target, PieChart, AlertCircle, Edit, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { formatCurrency } from '@/lib/utils';
@@ -12,6 +12,8 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { customFetch } from '@workspace/api-client-react/custom-fetch';
+
+import { getApiErrorMessage } from '@/lib/api-client';
 
 type BudgetAccount = { id: number; name: string; currency: string };
 
@@ -31,7 +33,10 @@ export default function Budgets() {
       onSuccess: () => {
         toast({ title: 'Budget deleted' });
         queryClient.invalidateQueries();
-      }
+      },
+      onError: (err) => {
+        toast({ title: 'Delete failed', description: getApiErrorMessage(err, 'Could not delete budget.'), variant: 'destructive' });
+      },
     });
   };
 
@@ -49,6 +54,27 @@ export default function Budgets() {
       </div>
 
       {budgets.length > 0 && (
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div className="glass-card rounded-xl p-4">
+            <p className="text-xs text-muted-foreground">Active budgets</p>
+            <p className="mt-1 font-mono text-2xl font-bold">{budgets.length}</p>
+          </div>
+          <div className="glass-card rounded-xl p-4">
+            <p className="text-xs text-muted-foreground">Approaching limit</p>
+            <p className="mt-1 font-mono text-2xl font-bold text-amber-400">
+              {budgets.filter((b) => b.amount > 0 && (Number(b.spent ?? 0) / b.amount) * 100 >= (b.alertThreshold || 80) && (Number(b.spent ?? 0) / b.amount) * 100 <= 100).length}
+            </p>
+          </div>
+          <div className="glass-card rounded-xl p-4">
+            <p className="text-xs text-muted-foreground">Over limit</p>
+            <p className="mt-1 font-mono text-2xl font-bold text-rose-400">
+              {budgets.filter((b) => b.amount > 0 && Number(b.spent ?? 0) > b.amount).length}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {budgets.length > 0 && (
         <div className="flex gap-3 rounded-xl border border-primary/20 bg-primary/5 p-4 text-sm"><PieChart className="mt-0.5 h-4 w-4 shrink-0 text-primary"/><p className="text-muted-foreground">Each limit is tracked within its own period and category. A purchase can count toward more than one relevant limit, so the cards below show each budget separately.</p></div>
       )}
 
@@ -59,7 +85,7 @@ export default function Budgets() {
           {budgets.map(budget => {
             const unresolvedCurrency = !(budget as any).currency && budget.spent == null;
             const spent = Number(budget.spent ?? 0);
-            const usagePercent = (spent / budget.amount) * 100;
+            const usagePercent = budget.amount > 0 ? (spent / budget.amount) * 100 : 0;
             const isWarning = usagePercent >= (budget.alertThreshold || 80);
             const isOver = usagePercent > 100;
             
@@ -134,7 +160,7 @@ export default function Budgets() {
         </div>
       )}
 
-      <Dialog open={isFormOpen} onOpenChange={setIsFormOpen}>
+      <Dialog open={isFormOpen} onOpenChange={(open) => { setIsFormOpen(open); if (!open) setEditingBudget(null); }}>
         <DialogContent className="sm:max-w-[425px]">
           <BudgetForm 
             budget={editingBudget} 
@@ -151,6 +177,7 @@ function BudgetForm({ budget, onClose }: { budget: Budget | null, onClose: () =>
   const { toast } = useToast();
   const createBudget = useCreateBudget();
   const updateBudget = useUpdateBudget();
+  const { data: categories = [] } = useListCategories({ type: 'expense' });
   const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => customFetch<BudgetAccount[]>('/api/accounts', { responseType: 'json' }) });
 
   const [formData, setFormData] = useState({
@@ -159,17 +186,29 @@ function BudgetForm({ budget, onClose }: { budget: Budget | null, onClose: () =>
     period: budget?.period || 'monthly',
     category: budget?.category || '',
     currency: (budget as any)?.currency || '',
+    startDate: (budget as any)?.startDate || '',
+    endDate: (budget as any)?.endDate || '',
     alertThreshold: budget?.alertThreshold?.toString() || '80'
   });
+  const [customCategoryMode, setCustomCategoryMode] = useState(
+    Boolean(budget?.category && !categories.some((c) => c.name.toLowerCase() === budget.category!.toLowerCase())),
+  );
   const currencyOptions = [...new Set([...(accounts.data ?? []).map(account => account.currency), formData.currency, 'INR'].filter(Boolean))];
   useEffect(() => { if (!formData.currency && accounts.data?.length) setFormData(current => ({ ...current, currency: accounts.data?.[0]?.currency ?? 'INR' })); }, [accounts.data, formData.currency]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.name || !formData.amount || !formData.currency) return;
+    if (formData.period === 'custom' && (!formData.startDate || !formData.endDate)) {
+      toast({ title: 'Choose start and end dates', variant: 'destructive' });
+      return;
+    }
 
     const payload = {
       ...formData,
+      category: formData.category.trim() || undefined,
+      startDate: formData.period === 'custom' ? formData.startDate : undefined,
+      endDate: formData.period === 'custom' ? formData.endDate : undefined,
       amount: parseFloat(formData.amount),
       alertThreshold: parseInt(formData.alertThreshold)
     };
@@ -180,7 +219,10 @@ function BudgetForm({ budget, onClose }: { budget: Budget | null, onClose: () =>
           toast({ title: 'Budget updated' });
           queryClient.invalidateQueries();
           onClose();
-        }
+        },
+        onError: (err) => {
+          toast({ title: 'Update failed', description: getApiErrorMessage(err, 'Could not update budget.'), variant: 'destructive' });
+        },
       });
     } else {
       createBudget.mutate({ data: payload as any }, {
@@ -188,7 +230,10 @@ function BudgetForm({ budget, onClose }: { budget: Budget | null, onClose: () =>
           toast({ title: 'Budget created' });
           queryClient.invalidateQueries();
           onClose();
-        }
+        },
+        onError: (err) => {
+          toast({ title: 'Create failed', description: getApiErrorMessage(err, 'Could not create budget.'), variant: 'destructive' });
+        },
       });
     }
   };
@@ -217,17 +262,57 @@ function BudgetForm({ budget, onClose }: { budget: Budget | null, onClose: () =>
           <Select value={formData.period} onValueChange={v => setFormData(p => ({...p, period: v as typeof formData.period}))}>
             <SelectTrigger><SelectValue /></SelectTrigger>
             <SelectContent>
+              <SelectItem value="daily">Daily</SelectItem>
               <SelectItem value="weekly">Weekly</SelectItem>
               <SelectItem value="monthly">Monthly</SelectItem>
               <SelectItem value="yearly">Yearly</SelectItem>
+              <SelectItem value="custom">Custom range</SelectItem>
             </SelectContent>
           </Select>
         </div>
 
+        {formData.period === 'custom' && (
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label>Start date</Label>
+              <Input type="date" required value={formData.startDate} onChange={e => setFormData(p => ({ ...p, startDate: e.target.value }))} />
+            </div>
+            <div className="space-y-1.5">
+              <Label>End date</Label>
+              <Input type="date" required value={formData.endDate} onChange={e => setFormData(p => ({ ...p, endDate: e.target.value }))} />
+            </div>
+          </div>
+        )}
+
         <div className="space-y-2">
           <Label>Expense Category</Label>
-          <Input value={formData.category} onChange={e => setFormData(p => ({...p, category: e.target.value}))} placeholder="e.g. Snack" />
-          <p className="text-xs text-muted-foreground">Only expenses in this category count toward the limit. Leave blank for all expenses.</p>
+          <Select
+            value={customCategoryMode ? '__custom__' : (formData.category || '__all__')}
+            onValueChange={(value) => {
+              if (value === '__custom__') {
+                setCustomCategoryMode(true);
+              } else if (value === '__all__') {
+                setCustomCategoryMode(false);
+                setFormData(p => ({ ...p, category: '' }));
+              } else {
+                setCustomCategoryMode(false);
+                setFormData(p => ({ ...p, category: value }));
+              }
+            }}
+          >
+            <SelectTrigger><SelectValue placeholder="All Categories" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__all__">All Categories</SelectItem>
+              {categories.map((cat) => (
+                <SelectItem key={cat.id} value={cat.name}>{cat.name}</SelectItem>
+              ))}
+              <SelectItem value="__custom__">Custom category name…</SelectItem>
+            </SelectContent>
+          </Select>
+          {customCategoryMode && (
+            <Input value={formData.category} onChange={e => setFormData(p => ({...p, category: e.target.value}))} placeholder="Enter exact category name" />
+          )}
+          <p className="text-xs text-muted-foreground">Only expenses in this category count toward the limit.</p>
         </div>
         
         <div className="space-y-2">

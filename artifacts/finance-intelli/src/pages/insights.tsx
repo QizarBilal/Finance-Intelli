@@ -1,5 +1,6 @@
 import { useGetInsights } from '@workspace/api-client-react';
-import { Sparkles, AlertTriangle, Lightbulb, TrendingUp, CheckCircle2 } from 'lucide-react';
+import { Link } from 'wouter';
+import { Sparkles, AlertTriangle, Lightbulb, TrendingUp, CheckCircle2, ArrowRight } from 'lucide-react';
 import { formatCurrency } from '@/lib/utils';
 
 export default function Insights() {
@@ -72,6 +73,22 @@ export default function Insights() {
                     </div>
                   )}
                   {insight.trend && <span className="mt-4 ml-2 inline-flex rounded-full bg-muted px-3 py-1 text-xs font-medium text-muted-foreground">{insight.trend}</span>}
+                  <div className="mt-3">
+                    <Link
+                      href={
+                        insight.id.startsWith('budget-')
+                          ? '/budgets'
+                          : insight.id.startsWith('uncategorized-')
+                            ? '/transactions'
+                            : insight.id.startsWith('spending-')
+                              ? '/analytics'
+                              : '/command'
+                      }
+                      className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                    >
+                      Take action <ArrowRight className="h-3.5 w-3.5" />
+                    </Link>
+                  </div>
                 </div>
               </div>
             );

@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useListGoals, useCreateGoal, useUpdateGoal, useDeleteGoal, useContributeToGoal, Goal } from '@workspace/api-client-react';
 import { DatePicker } from '@/components/ui/date-picker';
-import { Plus, Target, Trophy, TrendingUp, Edit, Trash2 } from 'lucide-react';
+import { Plus, Trophy, Edit, Trash2, History, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { formatCurrency, formatDate } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
@@ -14,6 +14,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { customFetch } from '@workspace/api-client-react/custom-fetch';
+import { getApiErrorMessage } from '@/lib/api-client';
 
 type GoalAccount = { id: number; name: string; currency: string };
 
@@ -29,6 +30,27 @@ export default function Goals() {
   
   const [isContributeOpen, setIsContributeOpen] = useState(false);
   const [activeGoalId, setActiveGoalId] = useState<number | null>(null);
+  const [historyGoal, setHistoryGoal] = useState<Goal | null>(null);
+
+  const contributionsQuery = useQuery({
+    queryKey: ['goal-contributions', historyGoal?.id],
+    queryFn: () =>
+      customFetch<Array<{ id: number; amount: number; note?: string | null; isReversed?: boolean; transferGroupId?: string | null; createdAt: string }>>(
+        `/api/goals/${historyGoal!.id}/contributions`,
+        { responseType: 'json' },
+      ),
+    enabled: historyGoal !== null,
+  });
+
+  const reverseContribution = useMutation({
+    mutationFn: ({ goalId, contributionId }: { goalId: number; contributionId: number }) =>
+      customFetch(`/api/goals/${goalId}/contributions/${contributionId}/reverse`, { method: 'POST', responseType: 'json', body: '{}' }),
+    onSuccess: () => {
+      toast({ title: 'Contribution reversed', description: 'Goal total and linked ledger entries were updated.' });
+      queryClient.invalidateQueries();
+    },
+    onError: (err) => toast({ title: 'Could not reverse contribution', description: getApiErrorMessage(err, 'Try again.'), variant: 'destructive' }),
+  });
 
   const handleDelete = (id: number) => {
     if (!confirm('Delete this goal?')) return;
@@ -36,7 +58,10 @@ export default function Goals() {
       onSuccess: () => {
         toast({ title: 'Goal deleted' });
         queryClient.invalidateQueries();
-      }
+      },
+      onError: (err) => {
+        toast({ title: 'Delete failed', description: getApiErrorMessage(err, 'Could not delete goal.'), variant: 'destructive' });
+      },
     });
   };
 
@@ -57,7 +82,7 @@ export default function Goals() {
       ) : goals.length > 0 ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {goals.map(goal => {
-            const progress = (goal.currentAmount / goal.targetAmount) * 100;
+            const progress = goal.targetAmount > 0 ? (goal.currentAmount / goal.targetAmount) * 100 : 0;
             const isCompleted = progress >= 100;
             const goalHistory: Array<{ month: string; amount: number }> = (goal as any).progressHistory ?? [];
             const historyScale = Math.max(Number(goal.targetAmount), ...goalHistory.map(point => point.amount), 1);
@@ -83,6 +108,9 @@ export default function Goals() {
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
+                      <DropdownMenuItem onClick={() => setHistoryGoal(goal)}>
+                        <History className="w-4 h-4 mr-2" /> Contributions
+                      </DropdownMenuItem>
                       <DropdownMenuItem onClick={() => { setEditingGoal(goal); setIsFormOpen(true); }}>
                         <Edit className="w-4 h-4 mr-2" /> Edit
                       </DropdownMenuItem>
@@ -146,21 +174,63 @@ export default function Goals() {
         </div>
       )}
 
-      <Dialog open={isFormOpen} onOpenChange={setIsFormOpen}>
+      <Dialog open={isFormOpen} onOpenChange={(open) => { setIsFormOpen(open); if (!open) setEditingGoal(null); }}>
         <DialogContent className="sm:max-w-[425px]">
-          <GoalForm 
-            goal={editingGoal} 
-            onClose={() => { setIsFormOpen(false); setEditingGoal(null); }} 
+          <GoalForm
+            goal={editingGoal}
+            onClose={() => { setIsFormOpen(false); setEditingGoal(null); }}
           />
         </DialogContent>
       </Dialog>
-      
-      <Dialog open={isContributeOpen} onOpenChange={setIsContributeOpen}>
+
+      <Dialog open={isContributeOpen} onOpenChange={(open) => { setIsContributeOpen(open); if (!open) setActiveGoalId(null); }}>
         <DialogContent className="sm:max-w-[425px]">
           <ContributeForm 
             goalId={activeGoalId} 
             onClose={() => { setIsContributeOpen(false); setActiveGoalId(null); }} 
           />
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={historyGoal !== null} onOpenChange={(open) => { if (!open) setHistoryGoal(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Contributions · {historyGoal?.name}</DialogTitle>
+          </DialogHeader>
+          <div className="max-h-80 space-y-2 overflow-y-auto">
+            {contributionsQuery.isLoading ? (
+              <p className="py-6 text-center text-sm text-muted-foreground">Loading history…</p>
+            ) : (contributionsQuery.data ?? []).length === 0 ? (
+              <p className="py-6 text-center text-sm text-muted-foreground">No contributions recorded yet.</p>
+            ) : (
+              contributionsQuery.data!.map((item) => (
+                <div key={item.id} className={`flex items-center justify-between gap-3 rounded-xl border p-3 ${item.isReversed ? 'opacity-50' : ''}`}>
+                  <div>
+                    <p className="font-mono font-semibold">{formatCurrency(item.amount, (historyGoal as any)?.currency || 'INR')}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {formatDate(item.createdAt.slice(0, 10))}
+                      {item.transferGroupId ? ' · savings transfer' : ''}
+                      {item.isReversed ? ' · reversed' : ''}
+                    </p>
+                  </div>
+                  {!item.isReversed && historyGoal && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={reverseContribution.isPending}
+                      onClick={() => {
+                        if (confirm('Reverse this contribution and void any linked ledger entry?')) {
+                          reverseContribution.mutate({ goalId: historyGoal.id, contributionId: item.id });
+                        }
+                      }}
+                    >
+                      <RotateCcw className="mr-1 h-3.5 w-3.5" /> Undo
+                    </Button>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
         </DialogContent>
       </Dialog>
     </div>
@@ -197,7 +267,10 @@ function GoalForm({ goal, onClose }: { goal: Goal | null, onClose: () => void })
           toast({ title: 'Goal updated' });
           queryClient.invalidateQueries();
           onClose();
-        }
+        },
+        onError: (err) => {
+          toast({ title: 'Update failed', description: getApiErrorMessage(err, 'Could not update goal.'), variant: 'destructive' });
+        },
       });
     } else {
       createGoal.mutate({ data: payload as any }, {
@@ -205,7 +278,10 @@ function GoalForm({ goal, onClose }: { goal: Goal | null, onClose: () => void })
           toast({ title: 'Goal created' });
           queryClient.invalidateQueries();
           onClose();
-        }
+        },
+        onError: (err) => {
+          toast({ title: 'Create failed', description: getApiErrorMessage(err, 'Could not create goal.'), variant: 'destructive' });
+        },
       });
     }
   };
@@ -273,7 +349,10 @@ function ContributeForm({ goalId, onClose }: { goalId: number | null, onClose: (
         }
         queryClient.invalidateQueries();
         onClose();
-      }
+      },
+      onError: (err) => {
+        toast({ title: 'Contribution failed', description: getApiErrorMessage(err, 'Could not record contribution.'), variant: 'destructive' });
+      },
     });
   };
 

@@ -18,53 +18,16 @@ import {
 } from "@workspace/api-zod";
 import { ensureDefaultAccount } from "../lib/accounts";
 import { writeAudit } from "../lib/audit";
+import { upsertTransactionCategory } from "../lib/categories";
+import { evaluateTransactionAlerts } from "../lib/notifications";
 
 const router = Router();
 const active = { $in: [null, undefined] };
-
-
-async function upsertTransactionCategory(
-  userId: number,
-  name: string,
-  transactionType: string,
-  incrementUsage: boolean,
-) {
-  const trimmedName = name.trim();
-  if (!trimmedName) return null;
-  const categories = await getCollection(collections.categories);
-  const normalizedName = trimmedName.toLocaleLowerCase();
-  const type = transactionType === "income" ? "income" : "expense";
-  const existing = await categories.findOne({
-    profileId: userId,
-    normalizedName,
-    type,
-  });
-  if (existing?.id) {
-    await categories.updateOne(
-      { id: existing.id },
-      {
-        $set: { name: trimmedName, updatedAt: new Date() },
-        ...(incrementUsage ? { $inc: { usageCount: 1 } } : {}),
-      },
-    );
-    return existing.id;
-  }
-  const now = new Date();
-  const category = {
-    id: await nextId(collections.categories),
-    profileId: userId,
-    name: trimmedName,
-    normalizedName,
-    type,
-    usageCount: incrementUsage ? 1 : 0,
-    color: "#6366f1",
-    icon: "Tag",
-    createdAt: now,
-    updatedAt: now,
-  };
-  await categories.insertOne(category);
-  return category.id;
-}
+const cleanNullable = (value: unknown) => {
+  if (typeof value !== "string") return value ?? null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+};
 
 function serializeTransaction(t: any) {
   return {
@@ -92,9 +55,16 @@ router.get("/transactions", requireAuth, async (req, res) => {
     sortBy,
     sortOrder,
   } = parsed.data;
-  const filter: any = { profileId: req.user!.userId, deletedAt: active };
+  const filter: any = {
+    profileId: req.user!.userId,
+    deletedAt: active,
+    ...(req.query.includeVoid === "true" ? {} : { status: { $ne: "void" } }),
+  };
+  if (req.query.accountId != null && Number.isInteger(Number(req.query.accountId))) {
+    filter.accountId = Number(req.query.accountId);
+  }
   if (type) filter.type = type;
-  if (category) filter.category = category;
+  if (category) filter.category = { $regex: `^${category.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, $options: "i" };
   if (dateFrom || dateTo)
     filter.date = {
       ...(dateFrom ? { $gte: dateFrom } : {}),
@@ -131,10 +101,11 @@ router.patch("/transactions/bulk", requireAuth, async (req, res) => {
     ? Array.from(new Set<number>((req.body.ids as unknown[]).map(Number).filter((id): id is number => Number.isInteger(id) && id > 0)))
     : [];
   const nextType = ["income", "expense"].includes(req.body?.type) ? req.body.type : null;
+  const nextStatus = ["pending", "cleared", "reconciled"].includes(req.body?.status) ? req.body.status : null;
   const categoryProvided = Object.prototype.hasOwnProperty.call(req.body ?? {}, "category");
   const categoryName = typeof req.body?.category === "string" ? req.body.category.trim().slice(0, 80) : "";
-  if (!ids.length || ids.length > 100 || (!nextType && !categoryProvided) || (categoryProvided && req.body.category !== null && !categoryName)) {
-    res.status(400).json({ error: "Select 1 to 100 transactions and choose a valid type or category update." });
+  if (!ids.length || ids.length > 100 || (!nextType && !categoryProvided && !nextStatus) || (categoryProvided && req.body.category !== null && !categoryName)) {
+    res.status(400).json({ error: "Select 1 to 100 transactions and choose a valid update." });
     return;
   }
   const userId = req.user!.userId;
@@ -145,8 +116,8 @@ router.patch("/transactions/bulk", requireAuth, async (req, res) => {
     res.status(404).json({ error: "One or more selected transactions could not be found. Refresh the list and retry." });
     return;
   }
-  if (existing.some((row) => row.type === "transfer")) {
-    res.status(400).json({ error: "Transfers cannot be changed with a bulk category action." });
+  if ((nextType || categoryProvided) && existing.some((row) => row.type === "transfer")) {
+    res.status(400).json({ error: "Transfers cannot be changed with a bulk type or category action." });
     return;
   }
   const categoryIds = new Map<number, number | null>();
@@ -161,6 +132,7 @@ router.patch("/transactions/bulk", requireAuth, async (req, res) => {
     for (const row of existing) {
       const update: any = { updatedAt: new Date() };
       if (nextType) { update.type = nextType; update.direction = nextType === "income" ? "credit" : "debit"; }
+      if (nextStatus) update.status = nextStatus;
       if (categoryProvided) {
         update.category = categoryName || null;
         update.categoryId = categoryIds.get(row.id) ?? null;
@@ -171,9 +143,37 @@ router.patch("/transactions/bulk", requireAuth, async (req, res) => {
     }
   });
   await writeAudit(req, "bulk_update", "transaction", null, null, {
-    ids, type: nextType, category: categoryProvided ? categoryName || null : undefined,
+    ids, type: nextType, status: nextStatus, category: categoryProvided ? categoryName || null : undefined,
   });
   res.json({ updated: existing.length });
+});
+
+router.post("/transactions/bulk-delete", requireAuth, async (req, res) => {
+  const ids = Array.isArray(req.body?.ids)
+    ? Array.from(new Set<number>((req.body.ids as unknown[]).map(Number).filter((id): id is number => Number.isInteger(id) && id > 0)))
+    : [];
+  if (!ids.length || ids.length > 100) {
+    res.status(400).json({ error: "Select 1 to 100 transactions to delete." });
+    return;
+  }
+  const userId = req.user!.userId;
+  const txs = await getCollection(collections.transactions);
+  const existing: any[] = await txs.find({ id: { $in: ids }, profileId: userId, deletedAt: active }).toArray();
+  const transferGroups = existing.map((r) => r.transferGroupId).filter(Boolean);
+  const now = new Date();
+  const result = await txs.updateMany(
+    {
+      profileId: userId,
+      deletedAt: active,
+      $or: [
+        { id: { $in: ids } },
+        ...(transferGroups.length ? [{ transferGroupId: { $in: transferGroups } }] : []),
+      ],
+    },
+    { $set: { deletedAt: now, updatedAt: now }, $inc: { version: 1 } },
+  );
+  await writeAudit(req, "bulk_delete", "transaction", null, null, { ids, deleted: result.modifiedCount });
+  res.json({ deleted: result.modifiedCount });
 });
 
 router.post("/transactions", requireAuth, async (req, res) => {
@@ -184,18 +184,28 @@ router.post("/transactions", requireAuth, async (req, res) => {
   }
   const userId = req.user!.userId;
   const data = parsed.data;
+  if (data.type === "transfer") {
+    res.status(400).json({ error: "Record transfers between two accounts using the transfer flow." });
+    return;
+  }
+  const amount = Number(data.amount);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    res.status(400).json({ error: "Transaction amount must be greater than zero." });
+    return;
+  }
   const requested = Number(req.body?.accountId);
   const accountId =
     Number.isInteger(requested) && requested > 0
       ? requested
       : await ensureDefaultAccount(userId);
   const accounts = await getCollection(collections.accounts);
-  if (!(await accounts.findOne({ id: accountId, profileId: userId }))) {
+  if (!(await accounts.findOne({ id: accountId, profileId: userId, archivedAt: active }))) {
     res.status(404).json({ error: "Account not found" });
     return;
   }
-  const categoryId = data.category
-    ? await upsertTransactionCategory(userId, data.category, data.type, true)
+  const categoryName = cleanNullable(data.category) as string | null;
+  const categoryId = categoryName
+    ? await upsertTransactionCategory(userId, categoryName, data.type, true)
     : null;
   const transactions = await getCollection(collections.transactions);
   const now = new Date();
@@ -207,28 +217,25 @@ router.post("/transactions", requireAuth, async (req, res) => {
     transferGroupId: null,
     type: data.type,
     direction: data.type === "income" ? "credit" : "debit",
-    amount: Number(data.amount),
+    amount: Math.round(amount * 100) / 100,
     date: data.date,
-    time: data.time ?? null,
-    category: data.category ?? null,
-    description: data.description ?? null,
-    paymentMethod: data.paymentMethod ?? null,
-    receipt: data.receipt ?? null,
-    location: data.location ?? null,
-    tags: data.tags ?? null,
-    notes: data.notes ?? null,
+    time: cleanNullable(data.time),
+    category: categoryName,
+    description: cleanNullable(data.description),
+    paymentMethod: cleanNullable(data.paymentMethod),
+    receipt: cleanNullable(data.receipt),
+    location: cleanNullable(data.location),
+    tags: cleanNullable(data.tags),
+    notes: cleanNullable(data.notes),
     priority: data.priority ?? null,
     recurring: data.recurring ?? false,
-    recurringFrequency: data.recurringFrequency ?? null,
-    needOrWant: data.needOrWant ?? null,
+    recurringFrequency: cleanNullable(data.recurringFrequency),
+    needOrWant: data.type === "expense" ? (data.needOrWant ?? null) : null,
     taxDeductible: data.taxDeductible ?? false,
     status: ["pending", "cleared"].includes(req.body?.status)
       ? req.body.status
       : "cleared",
-    merchant:
-      typeof req.body?.merchant === "string"
-        ? req.body.merchant.trim() || null
-        : null,
+    merchant: cleanNullable(req.body?.merchant),
     version: 1,
     deletedAt: null,
     createdAt: now,
@@ -243,6 +250,9 @@ router.post("/transactions", requireAuth, async (req, res) => {
     null,
     transaction,
   );
+  if (transaction.status !== "pending") {
+    await evaluateTransactionAlerts(req.user!.userId, transaction.accountId, transaction.category);
+  }
   res.status(201).json(serializeTransaction(transaction));
 });
 
@@ -301,6 +311,20 @@ router.patch("/transactions/:id", requireAuth, async (req, res) => {
     return;
   }
   const data: any = parsed.data;
+  const isTransfer = before.type === "transfer" || Boolean(before.transferGroupId);
+  if (data.amount != null && (!Number.isFinite(Number(data.amount)) || Number(data.amount) <= 0)) {
+    res.status(400).json({ error: "Transaction amount must be greater than zero." });
+    return;
+  }
+  if (!isTransfer && data.type === "transfer") {
+    res.status(400).json({ error: "Create a transfer between two accounts instead of converting an income or expense." });
+    return;
+  }
+  if (isTransfer && data.type != null && data.type !== "transfer") {
+    res.status(400).json({ error: "Transfers cannot be converted into income or expense." });
+    return;
+  }
+
   const updates: any = { updatedAt: new Date() };
   for (const key of [
     "amount",
@@ -318,10 +342,33 @@ router.patch("/transactions/:id", requireAuth, async (req, res) => {
     "recurringFrequency",
     "needOrWant",
     "taxDeductible",
-  ] as const)
-    if (Object.prototype.hasOwnProperty.call(req.body, key))
-      updates[key] = key === "amount" ? Number(data[key]) : (data[key] ?? null);
-  if (data.type != null) {
+  ] as const) {
+    if (Object.prototype.hasOwnProperty.call(req.body, key)) {
+      updates[key] = key === "amount"
+        ? Math.round(Number(data[key]) * 100) / 100
+        : cleanNullable(data[key]);
+    }
+  }
+
+  if (!isTransfer && Object.prototype.hasOwnProperty.call(req.body, "accountId") && req.body.accountId != null) {
+    const nextAccountId = Number(req.body.accountId);
+    if (!Number.isInteger(nextAccountId) || nextAccountId <= 0) {
+      res.status(400).json({ error: "Invalid account selected." });
+      return;
+    }
+    const accountExists = await (await getCollection(collections.accounts)).findOne({
+      id: nextAccountId,
+      profileId: req.user!.userId,
+      archivedAt: active,
+    });
+    if (!accountExists) {
+      res.status(404).json({ error: "Account not found" });
+      return;
+    }
+    updates.accountId = nextAccountId;
+  }
+
+  if (!isTransfer && (data.type === "income" || data.type === "expense")) {
     updates.type = data.type;
     updates.direction = data.type === "income" ? "credit" : "debit";
   }
@@ -331,16 +378,13 @@ router.patch("/transactions/:id", requireAuth, async (req, res) => {
   )
     updates.status = req.body.status;
   if (Object.prototype.hasOwnProperty.call(req.body, "merchant"))
-    updates.merchant = req.body.merchant || null;
+    updates.merchant = cleanNullable(req.body.merchant);
   if (
-    Object.prototype.hasOwnProperty.call(req.body, "category") ||
-    data.type != null
+    !isTransfer &&
+    (Object.prototype.hasOwnProperty.call(req.body, "category") || data.type != null)
   ) {
-    const nextCategory = Object.prototype.hasOwnProperty.call(
-      req.body,
-      "category",
-    )
-      ? data.category
+    const nextCategory = Object.prototype.hasOwnProperty.call(req.body, "category")
+      ? (cleanNullable(data.category) as string | null)
       : before.category;
     updates.categoryId = nextCategory
       ? await upsertTransactionCategory(
@@ -351,12 +395,39 @@ router.patch("/transactions/:id", requireAuth, async (req, res) => {
         )
       : null;
   }
-  const updated = await transactions.findOneAndUpdate(
-    filter,
-    { $set: updates, $inc: { version: 1 } },
-    { returnDocument: "after" },
-  );
-  const transaction: any = withoutMongoId(updated);
+
+  let transaction: any;
+  if (isTransfer && before.transferGroupId) {
+    transaction = await withMongoTransaction(async (session) => {
+      const siblingUpdates: any = { updatedAt: updates.updatedAt };
+      for (const k of ["amount", "date", "description", "notes", "status"] as const) {
+        if (k in updates) siblingUpdates[k] = updates[k];
+      }
+      await transactions.updateMany(
+        {
+          profileId: req.user!.userId,
+          transferGroupId: before.transferGroupId,
+          id: { $ne: before.id },
+          deletedAt: active,
+        },
+        { $set: siblingUpdates, $inc: { version: 1 } },
+        { session },
+      );
+      const updated = await transactions.findOneAndUpdate(
+        filter,
+        { $set: updates, $inc: { version: 1 } },
+        { returnDocument: "after", session },
+      );
+      return withoutMongoId(updated);
+    });
+  } else {
+    const updated = await transactions.findOneAndUpdate(
+      filter,
+      { $set: updates, $inc: { version: 1 } },
+      { returnDocument: "after" },
+    );
+    transaction = withoutMongoId(updated);
+  }
   await writeAudit(
     req,
     "update",
@@ -375,26 +446,35 @@ router.delete("/transactions/:id", requireAuth, async (req, res) => {
     return;
   }
   const transactions = await getCollection(collections.transactions);
-  const deleted: any = withoutMongoId(
-    await transactions.findOneAndUpdate(
-      { id: params.data.id, profileId: req.user!.userId, deletedAt: active },
-      {
-        $set: { deletedAt: new Date(), updatedAt: new Date() },
-        $inc: { version: 1 },
-      },
-      { returnDocument: "after" },
-    ),
+  const userId = req.user!.userId;
+  const target: any = withoutMongoId(
+    await transactions.findOne({ id: params.data.id, profileId: userId, deletedAt: active }),
   );
-  if (!deleted) {
+  if (!target) {
     res.status(404).json({ error: "Transaction not found" });
     return;
+  }
+  const now = new Date();
+  if (target.transferGroupId) {
+    await withMongoTransaction(async (session) => {
+      await transactions.updateMany(
+        { profileId: userId, transferGroupId: target.transferGroupId, deletedAt: active },
+        { $set: { deletedAt: now, updatedAt: now }, $inc: { version: 1 } },
+        { session },
+      );
+    });
+  } else {
+    await transactions.updateOne(
+      { id: target.id, profileId: userId, deletedAt: active },
+      { $set: { deletedAt: now, updatedAt: now }, $inc: { version: 1 } },
+    );
   }
   await writeAudit(
     req,
     "soft_delete",
     "transaction",
-    deleted.id,
-    deleted,
+    target.id,
+    target,
     null,
   );
   res.sendStatus(204);

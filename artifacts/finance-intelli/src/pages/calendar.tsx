@@ -1,8 +1,10 @@
-import { useGetAnalyticsCalendar, useListTransactions, Transaction } from '@workspace/api-client-react';
+import { useGetAnalyticsCalendar, useListReminders, useListTransactions, Reminder, Transaction } from '@workspace/api-client-react';
 import { useState, useMemo } from 'react';
+import { Link } from 'wouter';
 import { formatCurrency } from '@/lib/utils';
-import { ArrowUpRight, ArrowDownRight, ChevronLeft, ChevronRight, TrendingUp } from 'lucide-react';
+import { ArrowUpRight, ArrowDownRight, Bell, ChevronLeft, ChevronRight, Plus, TrendingUp } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { Button } from '@/components/ui/button';
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
@@ -19,8 +21,18 @@ export default function CalendarPage() {
   const month = viewDate.getMonth(); // 0-indexed
 
   const { data: calendarData } = useGetAnalyticsCalendar({ year, month: month + 1 });
+  const { data: remindersData } = useListReminders();
+  const remindersByDate = useMemo(() => {
+    const map: Record<string, Reminder[]> = {};
+    for (const r of (Array.isArray(remindersData) ? remindersData : [])) {
+      if (r.isCompleted) continue;
+      map[r.dueDate] = [...(map[r.dueDate] ?? []), r];
+    }
+    return map;
+  }, [remindersData]);
 
   const selectedDateStr = toLocalDateStr(selectedDate);
+  const selectedDayReminders = remindersByDate[selectedDateStr] ?? [];
 
   const { data: dayTxData } = useListTransactions({
     dateFrom: selectedDateStr,
@@ -84,9 +96,14 @@ export default function CalendarPage() {
             <button onClick={prevMonth} className="w-9 h-9 rounded-xl bg-muted/40 hover:bg-muted flex items-center justify-center transition-colors">
               <ChevronLeft className="w-4 h-4" />
             </button>
-            <h2 className="text-lg font-display font-semibold tracking-tight">
-              {MONTHS[month]} {year}
-            </h2>
+            <div className="flex items-center gap-3">
+              <h2 className="text-lg font-display font-semibold tracking-tight">
+                {MONTHS[month]} {year}
+              </h2>
+              <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => { const now = new Date(); setViewDate(now); setSelectedDate(now); }}>
+                Today
+              </Button>
+            </div>
             <button onClick={nextMonth} className="w-9 h-9 rounded-xl bg-muted/40 hover:bg-muted flex items-center justify-center transition-colors">
               <ChevronRight className="w-4 h-4" />
             </button>
@@ -142,6 +159,9 @@ export default function CalendarPage() {
                   {isToday && !isSelected && (
                     <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-primary" />
                   )}
+                  {(remindersByDate[dateStr]?.length ?? 0) > 0 && (
+                    <span title={`${remindersByDate[dateStr].length} bill/reminder due`} className="absolute top-1.5 right-4 w-1.5 h-1.5 rounded-full bg-amber-400" />
+                  )}
 
                   {/* Financial data */}
                   {hasData && (
@@ -176,10 +196,32 @@ export default function CalendarPage() {
                 exit={{ opacity: 0, y: -6 }}
                 transition={{ duration: 0.2 }}
               >
-                <p className="text-xs text-muted-foreground uppercase tracking-widest mb-1">Selected day</p>
-                <h3 className="text-xl font-display font-bold mb-4">
-                  {selectedDate.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'long' })}
-                </h3>
+                <div className="flex items-center justify-between gap-2 mb-4">
+                  <div>
+                    <p className="text-xs text-muted-foreground uppercase tracking-widest mb-1">Selected day</p>
+                    <h3 className="text-xl font-display font-bold">
+                      {selectedDate.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'long' })}
+                    </h3>
+                  </div>
+                  <Button asChild size="sm" variant="outline">
+                    <Link href={`/transactions?new=true&date=${selectedDateStr}`}>
+                      <Plus className="w-3.5 h-3.5 mr-1" /> Add
+                    </Link>
+                  </Button>
+                </div>
+
+                {selectedDayReminders.length > 0 && (
+                  <div className="mb-3 space-y-1.5">
+                    {selectedDayReminders.map((rem) => (
+                      <Link key={rem.id} href="/reminders" className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs">
+                        <span className="flex items-center gap-1.5 font-medium text-amber-300 truncate">
+                          <Bell className="w-3.5 h-3.5 shrink-0" /> {rem.title}
+                        </span>
+                        {rem.amount != null && <span className="font-mono text-amber-300">{formatCurrency(rem.amount)}</span>}
+                      </Link>
+                    ))}
+                  </div>
+                )}
 
                 {selectedDayData ? (
                   <div className="space-y-2.5">

@@ -24,6 +24,7 @@ import { customFetch } from '@workspace/api-client-react/custom-fetch';
 
 export default function Dashboard() {
   const accountQuery = useQuery({ queryKey: ['accounts'], queryFn: () => customFetch<Array<{ currency: string; currentBalance: number }>>('/api/accounts', { responseType: 'json' }) });
+  const layoutsQuery = useQuery({ queryKey: ['layouts'], queryFn: () => customFetch<Array<{ name: string; widgets: string[]; isDefault?: boolean }>>('/api/dashboard-layouts', { responseType: 'json' }) });
   const { data: profile } = useGetMe();
   const { data: summary, isLoading: isSummaryLoading } = useGetDashboardSummary();
   const { data: recent, isLoading: isRecentLoading } = useGetRecentTransactions({ limit: 5 });
@@ -35,6 +36,8 @@ export default function Dashboard() {
     return totals;
   }, {});
   const hasMixedCurrencies = Object.keys(accountBalances).length > 1;
+  const primaryCurrency = Object.keys(accountBalances)[0] || profile?.currency || 'INR';
+  const activeLayout = layoutsQuery.data?.find((l) => l.isDefault) ?? layoutsQuery.data?.[0];
 
   const getGreeting = () => {
     const hour = new Date().getHours();
@@ -73,6 +76,7 @@ export default function Dashboard() {
         <MetricCard 
           title={hasMixedCurrencies ? 'Balances by currency' : 'Total Balance'}
           value={hasMixedCurrencies ? undefined : summary?.balance}
+          currency={primaryCurrency}
           balanceBreakdown={hasMixedCurrencies ? accountBalances : undefined}
           isLoading={isSummaryLoading}
           icon={Wallet}
@@ -83,6 +87,7 @@ export default function Dashboard() {
         <MetricCard 
           title="Monthly Income" 
           value={hasMixedCurrencies ? undefined : summary?.monthly?.income}
+          currency={primaryCurrency}
           displayValue={hasMixedCurrencies ? 'Multiple currencies' : undefined}
           isLoading={isSummaryLoading}
           icon={ArrowUpRight}
@@ -93,6 +98,7 @@ export default function Dashboard() {
         <MetricCard 
           title="Monthly Expenses" 
           value={hasMixedCurrencies ? undefined : summary?.monthly?.expense}
+          currency={primaryCurrency}
           displayValue={hasMixedCurrencies ? 'Multiple currencies' : undefined}
           isLoading={isSummaryLoading}
           icon={ArrowDownRight}
@@ -132,12 +138,12 @@ export default function Dashboard() {
                     axisLine={false} 
                     tickLine={false} 
                     tick={{ fontSize: 12, fill: 'hsl(var(--muted-foreground))' }}
-                    tickFormatter={(val) => new Date(val).getDate().toString()}
+                    tickFormatter={(val) => String(new Date(`${val}T12:00:00`).getDate())}
                   />
                   <Tooltip 
                     contentStyle={{ backgroundColor: 'hsl(var(--card))', borderColor: 'hsl(var(--border))', borderRadius: '8px' }}
                     itemStyle={{ color: 'hsl(var(--foreground))' }}
-                    formatter={(value: number) => formatCurrency(value)}
+                    formatter={(value: number) => formatCurrency(value, primaryCurrency)}
                     labelFormatter={(label) => formatDate(label)}
                   />
                   <Area type="monotone" dataKey="income" stroke="hsl(var(--primary))" fillOpacity={1} fill="url(#colorIncome)" strokeWidth={2} />
@@ -202,6 +208,34 @@ export default function Dashboard() {
         </div>
       </div>
 
+      {activeLayout && activeLayout.widgets?.length > 0 && (
+        <div className="glass-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-muted-foreground mr-1">{activeLayout.name}:</span>
+            {activeLayout.widgets.map((w) => {
+              const target: Record<string, [string, string]> = {
+                'net-worth': ['Net worth', '/wealth'],
+                'cash-flow': ['Cash-flow runway', '/plan'],
+                'budgets': ['Budget health', '/budgets'],
+                'subscriptions': ['Subscriptions', '/command'],
+                'emergency': ['Emergency fund', '/wealth'],
+                'credit': ['Credit utilization', '/wealth'],
+                'investments': ['Asset allocation', '/wealth'],
+                'tasks': ['Action queue', '/command'],
+              };
+              const info = target[w];
+              if (!info) return null;
+              return (
+                <Link key={w} href={info[1]} className="rounded-full border border-border/60 bg-background/50 px-3 py-1 text-xs hover:border-primary/50 transition-colors">
+                  {info[0]}
+                </Link>
+              );
+            })}
+          </div>
+          <Link href="/studio" className="text-xs text-primary hover:underline">Customize</Link>
+        </div>
+      )}
+
       {/* Recent Transactions */}
       <div>
         <div className="flex items-center justify-between mb-4">
@@ -232,7 +266,7 @@ export default function Dashboard() {
                     </div>
                   </div>
                   <div className={`font-mono font-medium ${tx.type === 'income' ? 'text-emerald-400' : 'text-foreground'}`}>
-                    {tx.type === 'income' ? '+' : tx.type === 'expense' ? '-' : ''}{formatCurrency(tx.amount)}
+                    {tx.type === 'income' ? '+' : tx.type === 'expense' ? '-' : ''}{formatCurrency(tx.amount, primaryCurrency)}
                   </div>
                 </div>
               ))}
@@ -255,7 +289,7 @@ export default function Dashboard() {
   );
 }
 
-function MetricCard({ title, value, displayValue, balanceBreakdown, isLoading, icon: Icon, trend, trendUp, primary = false, iconClass = '' }: any) {
+function MetricCard({ title, value, currency = 'INR', displayValue, balanceBreakdown, isLoading, icon: Icon, trend, trendUp, primary = false, iconClass = '' }: any) {
   return (
     <div className={`rounded-2xl p-6 relative overflow-hidden ${primary ? 'bg-primary text-primary-foreground shadow-xl shadow-primary/20' : 'glass-card'}`}>
       <div className="flex justify-between items-start mb-4">
@@ -270,12 +304,12 @@ function MetricCard({ title, value, displayValue, balanceBreakdown, isLoading, i
         {isLoading ? (
           <div className={`h-8 w-32 rounded animate-pulse ${primary ? 'bg-white/20' : 'bg-muted'}`}></div>
         ) : balanceBreakdown ? (
-          <div className="space-y-1">{Object.entries(balanceBreakdown).map(([currency, amount]) => <p key={currency} className="font-mono text-xl font-bold">{formatCurrency(Number(amount), currency)}</p>)}</div>
+          <div className="space-y-1">{Object.entries(balanceBreakdown).map(([curr, amount]) => <p key={curr} className="font-mono text-xl font-bold">{formatCurrency(Number(amount), curr)}</p>)}</div>
         ) : displayValue ? (
           <div className="text-lg font-semibold">{displayValue}</div>
         ) : (
           <div className="text-3xl font-display font-bold tracking-tight">
-            {Number.isFinite(Number(value)) ? formatCurrency(Number(value)) : '--'}
+            {Number.isFinite(Number(value)) ? formatCurrency(Number(value), currency) : '--'}
           </div>
         )}
       </div>

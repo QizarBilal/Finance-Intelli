@@ -67,7 +67,7 @@ router.get("/dashboard/summary", requireAuth, async (req, res) => {
       profileId: id,
       accountId: { $in: accountIds },
       deletedAt: active,
-      status: { $ne: "void" },
+      status: { $in: ["cleared", "reconciled", null] },
     },
     openingBalances = accounts.reduce(
       (sum, account) => sum + Number(account.openingBalance ?? 0),

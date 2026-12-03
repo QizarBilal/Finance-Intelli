@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { HandHeart, Heart, Plus, Sparkles } from 'lucide-react';
 import { customFetch } from '@workspace/api-client-react/custom-fetch';
@@ -35,6 +35,9 @@ export default function Giving() {
   const [budgetAmount, setBudgetAmount] = useState('');
   const data = useQuery({ queryKey: ['giving'], queryFn: () => customFetch<GivingData>('/api/giving', { responseType: 'json' }) });
   const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => customFetch<Account[]>('/api/accounts', { responseType: 'json' }) });
+  useEffect(() => {
+    if (!accountId && accounts.data?.length) setAccountId(String(accounts.data[0].id));
+  }, [accountId, accounts.data]);
   const budgets = useQuery({ queryKey: ['budgets'], queryFn: () => customFetch<Budget[]>('/api/budgets', { responseType: 'json' }) });
   const monthlyBudget = budgets.data?.find(budget => budget.period === 'monthly' && budget.category?.toLowerCase() === 'giving');
   const activeAccount = accounts.data?.find(account => String(account.id) === accountId);
@@ -102,7 +105,7 @@ export default function Giving() {
       <Summary icon={Sparkles} label="Given this year" values={data.data?.year ?? []} />
     </section>
 
-    {monthlyBudget && <section className="glass-card rounded-2xl p-5"><div className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-sm font-semibold">Monthly giving limit</p><p className="mt-1 text-xs text-muted-foreground">A spending guardrail, not a target you have to reach.</p></div><p className="font-mono text-sm">{formatCurrency(monthlyBudget.spent)} of {formatCurrency(monthlyBudget.amount)}</p></div><Progress className="mt-4" value={Math.min(100, monthlyBudget.amount ? monthlyBudget.spent / monthlyBudget.amount * 100 : 0)} /><p className="mt-2 text-xs text-muted-foreground">{monthlyBudget.amount > monthlyBudget.spent ? `${formatCurrency(monthlyBudget.amount - monthlyBudget.spent)} remains` : 'Monthly giving limit reached'}</p></section>}
+    {monthlyBudget && <section className="glass-card rounded-2xl p-5"><div className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-sm font-semibold">Monthly giving limit</p><p className="mt-1 text-xs text-muted-foreground">A spending guardrail, not a target you have to reach.</p></div><p className="font-mono text-sm">{formatCurrency(monthlyBudget.spent, (monthlyBudget as any).currency || 'INR')} of {formatCurrency(monthlyBudget.amount, (monthlyBudget as any).currency || 'INR')}</p></div><Progress className="mt-4" value={Math.min(100, monthlyBudget.amount ? monthlyBudget.spent / monthlyBudget.amount * 100 : 0)} /><p className="mt-2 text-xs text-muted-foreground">{monthlyBudget.amount > monthlyBudget.spent ? `${formatCurrency(monthlyBudget.amount - monthlyBudget.spent, (monthlyBudget as any).currency || 'INR')} remains` : 'Monthly giving limit reached'}</p></section>}
 
     <section className="grid gap-5 xl:grid-cols-[1.1fr_.9fr]">
       <form className="glass-card space-y-4 rounded-2xl p-5 sm:p-6" onSubmit={event => { event.preventDefault(); donation.mutate(); }}>

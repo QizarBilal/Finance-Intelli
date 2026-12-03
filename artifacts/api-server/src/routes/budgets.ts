@@ -120,6 +120,14 @@ router.get("/budgets", requireAuth, async (req, res) => {
   }
   res.json(out);
 });
+async function profileTiming(userId: number) {
+  const profile: any = await (await getCollection(collections.profiles)).findOne({ id: userId });
+  return {
+    tz: profile?.timezone ?? "UTC",
+    ws: (profile?.weekStarts === "sunday" ? "sunday" : "monday") as "monday" | "sunday",
+  };
+}
+
 router.post("/budgets", requireAuth, async (req, res) => {
   const p = CreateBudgetBody.safeParse(req.body);
   if (!p.success) {
@@ -134,19 +142,21 @@ router.post("/budgets", requireAuth, async (req, res) => {
       ...p.data,
       amount: Number(p.data.amount),
       limitAmount: Number(p.data.amount),
-      category: p.data.category ?? null,
-      currency: p.data.currency?.trim().toUpperCase() ?? null,
+      category: p.data.category?.trim() || null,
+      currency: typeof req.body?.currency === "string" ? req.body.currency.trim().toUpperCase() || null : null,
       color: p.data.color ?? null,
       startDate: p.data.startDate ?? null,
       endDate: p.data.endDate ?? null,
       alertThreshold:
         p.data.alertThreshold == null ? null : Number(p.data.alertThreshold),
+      version: 1,
       archivedAt: null,
       createdAt: now,
       updatedAt: now,
     };
   await c.insertOne(b);
-  res.status(201).json(ser(b, await spent(b, req.user!.userId)));
+  const { tz, ws } = await profileTiming(req.user!.userId);
+  res.status(201).json(ser(b, await spent(b, req.user!.userId, tz, ws)));
 });
 router.get("/budgets/:id", requireAuth, async (req, res) => {
   const p = GetBudgetParams.safeParse(req.params);
@@ -162,7 +172,8 @@ router.get("/budgets/:id", requireAuth, async (req, res) => {
     res.status(404).json({ error: "Budget not found" });
     return;
   }
-  res.json(ser(b, await spent(b, req.user!.userId)));
+  const { tz, ws } = await profileTiming(req.user!.userId);
+  res.json(ser(b, await spent(b, req.user!.userId, tz, ws)));
 });
 router.patch("/budgets/:id", requireAuth, async (req, res) => {
   const q = UpdateBudgetParams.safeParse(req.params),
@@ -178,12 +189,14 @@ router.patch("/budgets/:id", requireAuth, async (req, res) => {
     "name",
     "period",
     "category",
-    "currency",
     "color",
     "startDate",
     "endDate",
   ] as const)
-    if (p.data[k] != null) u[k] = k === "currency" ? p.data[k].trim().toUpperCase() : p.data[k];
+    if (p.data[k] != null) u[k] = k === "category" ? (p.data[k].trim() || null) : p.data[k];
+  if (typeof req.body?.currency === "string") {
+    u.currency = req.body.currency.trim().toUpperCase() || null;
+  }
   if (p.data.amount != null) {
     u.amount = Number(p.data.amount);
     u.limitAmount = Number(p.data.amount);
@@ -194,7 +207,7 @@ router.patch("/budgets/:id", requireAuth, async (req, res) => {
     b: any = withoutMongoId(
       await c.findOneAndUpdate(
         { id: q.data.id, profileId: req.user!.userId },
-        { $set: u },
+        { $set: u, $inc: { version: 1 } },
         { returnDocument: "after" },
       ),
     );
@@ -202,7 +215,8 @@ router.patch("/budgets/:id", requireAuth, async (req, res) => {
     res.status(404).json({ error: "Budget not found" });
     return;
   }
-  res.json(ser(b, await spent(b, req.user!.userId)));
+  const { tz, ws } = await profileTiming(req.user!.userId);
+  res.json(ser(b, await spent(b, req.user!.userId, tz, ws)));
 });
 router.delete("/budgets/:id", requireAuth, async (req, res) => {
   const p = DeleteBudgetParams.safeParse(req.params);
